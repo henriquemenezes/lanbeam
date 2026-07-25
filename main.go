@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -27,6 +28,7 @@ var webFS embed.FS
 func main() {
 	addr := flag.String("addr", ":8443", "HTTPS listen address")
 	httpAddr := flag.String("http", "", "optional plain-HTTP listen address (e.g. 127.0.0.1:8080); note that browsers only treat http://localhost as a secure context")
+	verbose := flag.Bool("v", false, "log peer joins/leaves and relay activity")
 	flag.Parse()
 
 	staticFS, err := fs.Sub(webFS, "web")
@@ -35,10 +37,15 @@ func main() {
 	}
 
 	hub := signal.NewHub()
+	if *verbose {
+		hub.Logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
+	}
+	api := signal.Handler(hub)
 	mux := http.NewServeMux()
 	mux.Handle("/", noStore(http.FileServerFS(staticFS)))
-	mux.Handle("/events", signal.Handler(hub))
-	mux.Handle("/signal", signal.Handler(hub))
+	mux.Handle("/events", api)
+	mux.Handle("/signal", api)
+	mux.Handle("/healthz", api)
 
 	server := &http.Server{
 		Addr:              *addr,

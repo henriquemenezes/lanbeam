@@ -19,6 +19,9 @@ export const els = {
   sessionPeerSub: document.getElementById('session-peer-sub'),
   sas: document.getElementById('sas'),
   sasCode: document.getElementById('sas-code'),
+  sasVerify: document.getElementById('sas-verify'),
+  sasConfirm: document.getElementById('sas-confirm'),
+  sasMismatch: document.getElementById('sas-mismatch'),
   feed: document.getElementById('feed'),
   textInput: document.getElementById('text-input'),
   sendBtn: document.getElementById('send-btn'),
@@ -27,6 +30,7 @@ export const els = {
   offerPeer: document.getElementById('offer-peer'),
   offerName: document.getElementById('offer-name'),
   offerSize: document.getElementById('offer-size'),
+  offerWarning: document.getElementById('offer-warning'),
   offerAccept: document.getElementById('offer-accept'),
   offerDecline: document.getElementById('offer-decline'),
   dropOverlay: document.getElementById('drop-overlay'),
@@ -77,7 +81,8 @@ export function showSessionView(peer) {
   els.sessionPeerName.textContent = peer.name;
   els.sessionPeerSub.textContent = 'Establishing secure channel…';
   els.sas.hidden = true;
-  els.sendBtn.disabled = true;
+  els.sasVerify.hidden = true;
+  setComposerEnabled(false);
   els.feed.replaceChildren();
 }
 
@@ -86,11 +91,36 @@ export function showPeersView() {
   els.peersView.hidden = false;
 }
 
-export function markSessionOpen(sas) {
-  els.sessionPeerSub.textContent = 'End-to-end encrypted';
+// The composer stays locked until the user confirms the SAS matches on both
+// devices — an unverified channel must not carry content.
+export function setComposerEnabled(on) {
+  els.sendBtn.disabled = !on;
+  els.textInput.disabled = !on;
+  els.fileInput.disabled = !on;
+}
+
+// Shows the SAS and gates the composer behind explicit user confirmation.
+// onConfirm fires when the user attests the codes match; onMismatch when
+// they report a difference (the caller should end the session).
+export function markSessionOpen(sas, { onConfirm, onMismatch }) {
+  els.sessionPeerSub.textContent = 'Verify the security code on both devices';
   els.sasCode.textContent = sas.slice(0, 3) + ' ' + sas.slice(3);
   els.sas.hidden = false;
-  els.sendBtn.disabled = false;
+  els.sasVerify.hidden = false;
+  setComposerEnabled(false);
+  els.sasConfirm.onclick = () => {
+    els.sasConfirm.onclick = els.sasMismatch.onclick = null;
+    els.sasVerify.hidden = true;
+    els.sessionPeerSub.textContent = 'End-to-end encrypted · code verified';
+    setComposerEnabled(true);
+    els.textInput.focus();
+    onConfirm?.();
+  };
+  els.sasMismatch.onclick = () => {
+    els.sasConfirm.onclick = els.sasMismatch.onclick = null;
+    onMismatch?.();
+  };
+  els.sasConfirm.focus();
 }
 
 // ---- feed items ------------------------------------------------------------
@@ -127,16 +157,25 @@ export function addTextItem(dir, body) {
 }
 
 // Returns an updater for transfer progress; call progress(bytes) as data
-// moves, then finish(blob) (incoming) or finish() (outgoing) or fail(text).
-export function addFileItem(dir, meta) {
+// moves, then finish(blob) (incoming; null when already streamed to disk),
+// finish() (outgoing) or fail(text). onCancel, when given, wires the Cancel
+// button shown while the transfer is running.
+export function addFileItem(dir, meta, onCancel = null) {
   const frag = clone('tpl-file-bubble');
   const wrap = frag.querySelector('.file-bubble');
   wrap.querySelector('.file-name').textContent = meta.name;
   wrap.querySelector('.file-size').textContent = formatBytes(meta.size);
   const fill = wrap.querySelector('.progress-fill');
   const status = wrap.querySelector('.file-status');
+  const cancel = wrap.querySelector('.file-cancel');
   status.textContent = dir === 'out' ? 'Sending…' : 'Receiving…';
+  if (onCancel) {
+    cancel.addEventListener('click', () => onCancel());
+  } else {
+    cancel.remove();
+  }
   addFeedItem(dir, wrap);
+  const settle = () => wrap.querySelector('.file-cancel')?.remove();
 
   return {
     progress(bytes) {
@@ -144,10 +183,11 @@ export function addFileItem(dir, meta) {
       fill.style.width = pct.toFixed(1) + '%';
     },
     finish(blob) {
+      settle();
       fill.style.width = '100%';
       wrap.querySelector('.progress').remove();
       if (!blob) {
-        status.textContent = 'Sent ✓';
+        status.textContent = dir === 'out' ? 'Sent ✓' : 'Saved ✓';
         return;
       }
       status.remove();
@@ -163,6 +203,7 @@ export function addFileItem(dir, meta) {
       link.click();
     },
     fail(text) {
+      settle();
       wrap.querySelector('.progress')?.remove();
       status.textContent = text;
       wrap.classList.add('failed');
@@ -172,11 +213,13 @@ export function addFileItem(dir, meta) {
 
 // ---- dialog & toasts -------------------------------------------------------
 
-export function askFileOffer(peerName, meta) {
+export function askFileOffer(peerName, meta, warning = '') {
   return new Promise((resolve) => {
     els.offerPeer.textContent = peerName;
     els.offerName.textContent = meta.name;
     els.offerSize.textContent = formatBytes(meta.size);
+    els.offerWarning.textContent = warning;
+    els.offerWarning.hidden = !warning;
     const done = (accepted) => {
       els.offerAccept.onclick = els.offerDecline.onclick = null;
       els.offerDialog.close();
