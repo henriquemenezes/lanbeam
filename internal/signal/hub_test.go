@@ -7,6 +7,15 @@ import (
 	"testing"
 )
 
+func joinT(t *testing.T, h *Hub, ua string) *Peer {
+	t.Helper()
+	p, err := h.Join(ua, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 func drain(t *testing.T, p *Peer, want string) Event {
 	t.Helper()
 	select {
@@ -35,7 +44,7 @@ func welcomeToken(t *testing.T, ev Event) string {
 
 func TestJoinAnnouncesAndListsPeers(t *testing.T) {
 	h := NewHub()
-	a := h.Join("Mozilla/5.0 (Windows NT 10.0) Chrome/120")
+	a := joinT(t, h, "Mozilla/5.0 (Windows NT 10.0) Chrome/120")
 	evA := drain(t, a, "welcome")
 
 	var wA struct {
@@ -52,7 +61,7 @@ func TestJoinAnnouncesAndListsPeers(t *testing.T) {
 		t.Fatalf("first peer should see empty roster, got %d", len(wA.Peers))
 	}
 
-	b := h.Join("Mozilla/5.0 (iPhone) Safari/605")
+	b := joinT(t, h, "Mozilla/5.0 (iPhone) Safari/605")
 	evB := drain(t, b, "welcome")
 	var wB struct {
 		Peers []PeerInfo `json:"peers"`
@@ -72,9 +81,9 @@ func TestJoinAnnouncesAndListsPeers(t *testing.T) {
 
 func TestRelayRequiresValidTokenAndPeer(t *testing.T) {
 	h := NewHub()
-	a := h.Join("ua-a")
+	a := joinT(t, h, "ua-a")
 	tokenA := welcomeToken(t, drain(t, a, "welcome"))
-	b := h.Join("ua-b")
+	b := joinT(t, h, "ua-b")
 	drain(t, b, "welcome")
 	drain(t, a, "peer-joined")
 
@@ -112,9 +121,9 @@ func TestRelayRequiresValidTokenAndPeer(t *testing.T) {
 
 func TestLeaveNotifiesOthersAndInvalidatesToken(t *testing.T) {
 	h := NewHub()
-	a := h.Join("ua-a")
+	a := joinT(t, h, "ua-a")
 	drain(t, a, "welcome")
-	b := h.Join("ua-b")
+	b := joinT(t, h, "ua-b")
 	tokenB := welcomeToken(t, drain(t, b, "welcome"))
 	drain(t, a, "peer-joined")
 
@@ -141,9 +150,9 @@ func TestLeaveNotifiesOthersAndInvalidatesToken(t *testing.T) {
 
 func TestSlowPeerIsEvicted(t *testing.T) {
 	h := NewHub()
-	a := h.Join("ua-a")
+	a := joinT(t, h, "ua-a")
 	tokenA := welcomeToken(t, drain(t, a, "welcome"))
-	b := h.Join("ua-b") // never drains its queue
+	b := joinT(t, h, "ua-b") // never drains its queue
 
 	// Fill b's buffer past capacity; the hub must evict rather than block.
 	for i := 0; i < eventBuffer+2; i++ {

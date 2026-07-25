@@ -32,8 +32,8 @@ export class Session extends EventTarget {
   #aesKey = null;
   #initiator;
   #recvQueue = Promise.resolve(); // serializes async decrypt per message order
-  #incoming = null;   // { meta, chunks: [], received }
-  #outgoing = null;   // { file, meta, accepted: resolver }
+  #incoming = null;   // { meta, chunks: [], received, started, writer }
+  #outgoing = null;   // { file, meta, gate, cancelled }
 
   constructor(signaling, peerInfo, initiator) {
     super();
@@ -130,10 +130,13 @@ export class Session extends EventTarget {
     }
   }
 
-  respondToOffer(accept) {
+  // writer, when given, is a WritableStream sink (File System Access API):
+  // chunks stream straight to disk instead of assembling a Blob in RAM.
+  respondToOffer(accept, writer = null) {
     if (!this.#incoming || this.#incoming.started) return;
     if (accept) {
       this.#incoming.started = true;
+      this.#incoming.writer = writer;
       this.#sendJSON({ t: 'file-accept', id: this.#incoming.meta.id }).catch(() => {});
       this.#emit('transfer', { dir: 'in', meta: this.#incoming.meta, phase: 'receiving', received: 0 });
     } else {
@@ -142,11 +145,31 @@ export class Session extends EventTarget {
     }
   }
 
+  // Receiver-side cancel of the transfer in progress: tells the sender to
+  // stop pumping and discards everything received so far.
+  cancelIncoming() {
+    const inc = this.#incoming;
+    if (!inc || !inc.started) return;
+    this.#sendJSON({ t: 'file-cancel', id: inc.meta.id }).catch(() => {});
+    this.#abortIncoming();
+    this.#emit('transfer', { dir: 'in', meta: inc.meta, phase: 'cancelled' });
+  }
+
+  // Sender-side cancel: interrupts the pump loop (or the accept wait) and
+  // tells the receiver to discard its partial data.
+  cancelOutgoing() {
+    const out = this.#outgoing;
+    if (!out || out.cancelled) return;
+    out.cancelled = true;
+    this.#sendJSON({ t: 'file-cancel', id: out.meta.id }).catch(() => {});
+    out.gate.reject(new Error('cancelled')); // no-op if already accepted
+  }
+
   close(reason = 'Session closed') {
     if (this.state === 'closed') return;
     this.state = 'closed';
     if (this.#outgoing) this.#outgoing.gate.reject(new Error(reason));
-    this.#incoming = null;
+    this.#abortIncoming();
     this.#signaling.send(this.peer.id, { kind: 'bye' }).catch(() => {});
     try { this.#channel?.close(); } catch { /* already closed */ }
     try { this.#pc.close(); } catch { /* already closed */ }
@@ -192,9 +215,9 @@ export class Session extends EventTarget {
     const type = plain[0];
     const body = plain.subarray(1);
     if (type === FRAME_JSON) {
-      this.#onControl(JSON.parse(new TextDecoder().decode(body)));
+      await this.#onControl(JSON.parse(new TextDecoder().decode(body)));
     } else if (type === FRAME_CHUNK) {
-      this.#onChunk(body);
+      await this.#onChunk(body);
     }
   }
 
@@ -213,6 +236,7 @@ export class Session extends EventTarget {
           chunks: [],
           received: 0,
           started: false,
+          writer: null,
         };
         this.#emit('file-offer', { meta: this.#incoming.meta });
         break;
@@ -225,32 +249,62 @@ export class Session extends EventTarget {
         }
         break;
       case 'file-done':
-        this.#finishIncoming(msg.id);
-        break;
+        return this.#finishIncoming(msg.id);
       case 'file-cancel':
         if (this.#incoming?.meta.id === msg.id) {
-          this.#incoming = null;
+          this.#abortIncoming();
           this.#emit('transfer', { dir: 'in', meta: null, phase: 'cancelled' });
+        }
+        if (this.#outgoing?.meta.id === msg.id && !this.#outgoing.cancelled) {
+          this.#outgoing.cancelled = true; // pump loop checks this each chunk
+          this.#outgoing.gate.reject(new Error('cancelled'));
         }
         break;
     }
   }
 
-  #onChunk(bytes) {
+  async #onChunk(bytes) {
     const inc = this.#incoming;
     if (!inc || !inc.started) return;
-    // Copy: the subarray view aliases the decrypted frame buffer.
-    inc.chunks.push(bytes.slice());
     inc.received += bytes.length;
+    if (inc.writer) {
+      try {
+        // Copy: the subarray view aliases the decrypted frame buffer.
+        await inc.writer.write(bytes.slice());
+      } catch {
+        this.cancelIncoming(); // disk write failed; keep the session alive
+        return;
+      }
+    } else {
+      inc.chunks.push(bytes.slice());
+    }
     this.#emit('transfer', { dir: 'in', meta: inc.meta, phase: 'receiving', received: inc.received });
   }
 
-  #finishIncoming(id) {
+  async #finishIncoming(id) {
     const inc = this.#incoming;
     if (!inc || inc.meta.id !== id) return;
-    const blob = new Blob(inc.chunks, { type: inc.meta.mime || 'application/octet-stream' });
     this.#incoming = null;
-    this.#emit('file', { meta: inc.meta, blob });
+    if (inc.writer) {
+      try {
+        await inc.writer.close();
+      } catch {
+        this.#emit('transfer', { dir: 'in', meta: inc.meta, phase: 'cancelled' });
+        return;
+      }
+      this.#emit('file', { meta: inc.meta, blob: null });
+    } else {
+      const blob = new Blob(inc.chunks, { type: inc.meta.mime || 'application/octet-stream' });
+      this.#emit('file', { meta: inc.meta, blob });
+    }
+  }
+
+  // Drops the in-flight incoming transfer, aborting its disk writer (which
+  // deletes the partial file) or releasing the RAM chunks.
+  #abortIncoming() {
+    const inc = this.#incoming;
+    this.#incoming = null;
+    inc?.writer?.abort().catch(() => {});
   }
 
   async #pumpFile(file, meta) {
@@ -258,6 +312,7 @@ export class Session extends EventTarget {
     let sent = 0;
     while (offset < file.size) {
       if (this.state === 'closed') throw new Error('session closed');
+      if (this.#outgoing?.cancelled) throw new Error('cancelled');
       const slice = file.slice(offset, offset + CHUNK_SIZE);
       const bytes = new Uint8Array(await slice.arrayBuffer());
       await this.#sendFrame(FRAME_CHUNK, bytes);

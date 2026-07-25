@@ -1,21 +1,46 @@
 // Signaling client: SSE stream for presence + relayed messages, plain POST
 // for outbound signals. The relay never sees anything but opaque blobs.
 
+// The resume key lets a reconnecting EventSource pick its identity back up
+// within the server's grace window instead of appearing as a new peer.
+// sessionStorage additionally survives a page reload inside that window.
+function resumeKey() {
+  try {
+    let key = sessionStorage.getItem('lanbeam-resume');
+    if (!key) {
+      key = randomHex(16);
+      sessionStorage.setItem('lanbeam-resume', key);
+    }
+    return key;
+  } catch {
+    return randomHex(16); // storage blocked: still stable per page lifetime
+  }
+}
+
+function randomHex(bytes) {
+  const b = new Uint8Array(bytes);
+  crypto.getRandomValues(b);
+  return [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+
 export class Signaling extends EventTarget {
   #source = null;
   #token = null;
+  #resume = resumeKey();
   self = null;
 
   connect() {
-    // EventSource reconnects automatically; the server issues a fresh
-    // identity on every (re)connection, which we surface as 'welcome'.
-    this.#source = new EventSource('/events');
+    // EventSource reconnects automatically; the server resumes our identity
+    // when we come back within its grace window, otherwise it issues a fresh
+    // one. Either way the outcome is surfaced as 'welcome'.
+    this.#source = new EventSource('/events?resume=' + encodeURIComponent(this.#resume));
 
     this.#source.addEventListener('welcome', (e) => {
       const msg = JSON.parse(e.data);
+      const resumed = this.self !== null && this.self.id === msg.you.id;
       this.self = msg.you;
       this.#token = msg.token;
-      this.#emit('welcome', { self: msg.you, peers: msg.peers });
+      this.#emit('welcome', { self: msg.you, peers: msg.peers, resumed });
     });
     this.#source.addEventListener('peer-joined', (e) => {
       this.#emit('peer-joined', JSON.parse(e.data));

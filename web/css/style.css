@@ -1,20 +1,51 @@
 /* LanBeam — hand-written design system. No frameworks, no external fonts. */
 
 :root {
+  color-scheme: light dark;
   --bg-0: #0a0e1a;
   --bg-1: #0e1526;
   --surface: rgba(255, 255, 255, 0.05);
   --surface-2: rgba(255, 255, 255, 0.08);
   --border: rgba(255, 255, 255, 0.09);
   --text: #e8ecf4;
-  --text-dim: #8b94a8;
+  --text-dim: #98a2b6;
   --accent: #6366f1;
   --accent-2: #22d3ee;
-  --gradient: linear-gradient(135deg, var(--accent), var(--accent-2));
+  --gradient: linear-gradient(135deg, #6366f1, #22d3ee);
   --success: #34d399;
   --danger: #f87171;
+  --input-bg: rgba(0, 0, 0, 0.25);
+  --toast-bg: rgba(20, 26, 44, 0.92);
+  --overlay-bg: rgba(10, 14, 26, 0.8);
   --radius: 16px;
   --shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg-0: #eef1f7;
+    --bg-1: #ffffff;
+    --surface: rgba(255, 255, 255, 0.72);
+    --surface-2: rgba(15, 23, 42, 0.06);
+    --border: rgba(15, 23, 42, 0.14);
+    --text: #16203a;
+    --text-dim: #4c5872;
+    --accent: #4f46e5;
+    --accent-2: #0e7490;
+    --success: #047857;
+    --danger: #dc2626;
+    --input-bg: rgba(15, 23, 42, 0.05);
+    --toast-bg: rgba(255, 255, 255, 0.95);
+    --overlay-bg: rgba(238, 241, 247, 0.85);
+    --shadow: 0 8px 32px rgba(15, 23, 42, 0.14);
+  }
+}
+
+/* Keyboard focus must be visible on every interactive element. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 * { box-sizing: border-box; }
@@ -330,6 +361,32 @@ main {
   cursor: help;
 }
 
+.sas-verify {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(52, 211, 153, 0.06);
+}
+
+.sas-verify p {
+  flex: 1 1 240px;
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+
+.sas-verify p strong { color: var(--text); }
+
+.sas-verify-actions {
+  display: flex;
+  gap: 10px;
+  margin-left: auto;
+}
+
 .icon-btn {
   display: grid;
   place-items: center;
@@ -392,14 +449,14 @@ main {
   padding: 4px 12px;
   border-radius: 8px;
   border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--surface-2);
   color: var(--text-dim);
   font-size: 0.72rem;
   cursor: pointer;
   transition: color 0.15s, border-color 0.15s;
 }
 
-.copy-btn:hover { color: var(--text); border-color: rgba(255, 255, 255, 0.25); }
+.copy-btn:hover { color: var(--text); border-color: var(--text-dim); }
 
 .file-bubble { min-width: min(260px, 70vw); }
 
@@ -422,7 +479,7 @@ main {
   margin-top: 10px;
   height: 6px;
   border-radius: 3px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--surface-2);
   overflow: hidden;
 }
 
@@ -434,8 +491,29 @@ main {
   transition: width 0.15s linear;
 }
 
+.file-foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
 .file-status { margin-top: 8px; font-size: 0.75rem; color: var(--text-dim); }
 .file-bubble.failed .file-status { color: var(--danger); }
+
+.file-cancel {
+  margin-top: 8px;
+  padding: 2px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 0.72rem;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s;
+}
+
+.file-cancel:hover { color: var(--danger); border-color: rgba(248, 113, 113, 0.5); }
 
 .save-btn { margin-top: 10px; display: inline-block; text-decoration: none; }
 
@@ -450,20 +528,22 @@ main {
 }
 
 .file-btn { cursor: pointer; }
+.file-btn:has(input:disabled) { opacity: 0.35; cursor: default; pointer-events: none; }
+
+#text-input:disabled { opacity: 0.5; cursor: default; }
 
 #text-input {
   flex: 1;
   resize: none;
   border: 1px solid var(--border);
   border-radius: 14px;
-  background: rgba(0, 0, 0, 0.25);
+  background: var(--input-bg);
   color: var(--text);
   font: inherit;
   font-size: 0.95rem;
   padding: 10px 14px;
   line-height: 1.45;
   max-height: 160px;
-  outline: none;
   transition: border-color 0.15s;
 }
 
@@ -496,7 +576,7 @@ main {
   z-index: 5;
   display: grid;
   place-items: center;
-  background: rgba(10, 14, 26, 0.8);
+  background: var(--overlay-bg);
   backdrop-filter: blur(4px);
   border: 2px dashed rgba(99, 102, 241, 0.6);
   border-radius: var(--radius);
@@ -542,6 +622,17 @@ main {
 
 .offer-file-name { font-weight: 600; word-break: break-all; }
 .offer-file-size { color: var(--text-dim); font-size: 0.8rem; white-space: nowrap; }
+
+.offer-warning {
+  margin: -8px 0 14px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(248, 113, 113, 0.4);
+  background: rgba(248, 113, 113, 0.08);
+  color: var(--danger);
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
 
 .dialog-actions {
   display: flex;
@@ -596,7 +687,7 @@ main {
 .toast {
   padding: 10px 18px;
   border-radius: 12px;
-  background: rgba(20, 26, 44, 0.92);
+  background: var(--toast-bg);
   border: 1px solid var(--border);
   backdrop-filter: blur(10px);
   font-size: 0.85rem;
@@ -618,7 +709,7 @@ main {
 /* ---- scrollbars & reduced motion ---- */
 
 .feed::-webkit-scrollbar { width: 8px; }
-.feed::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 4px; }
+.feed::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
