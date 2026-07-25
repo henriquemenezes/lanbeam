@@ -2,6 +2,8 @@
 // well-defined regions of the page. All dynamic values go through
 // textContent; structural markup comes from <template> elements.
 
+import { drawQR } from './qr.js';
+
 export const els = {
   status: document.getElementById('status'),
   statusText: document.getElementById('status-text'),
@@ -9,6 +11,8 @@ export const els = {
   peerGrid: document.getElementById('peer-grid'),
   emptyState: document.getElementById('empty-state'),
   urlHint: document.getElementById('url-hint'),
+  qrWrap: document.getElementById('qr-wrap'),
+  qrCanvas: document.getElementById('qr-canvas'),
   selfChip: document.getElementById('self-chip'),
   selfName: document.getElementById('self-name'),
   selfIcon: document.getElementById('self-icon'),
@@ -71,7 +75,25 @@ export function renderPeers(peers, onSelect) {
   els.emptyState.hidden = peers.length > 0;
   if (peers.length === 0) {
     els.urlHint.textContent = location.origin;
+    renderOnboardingQR();
   }
+}
+
+// Draws a QR of the URL other devices should open — the LAN address from the
+// server when this page was opened via localhost, our own origin otherwise.
+// Generated entirely locally (web/js/qr.js); the URL never leaves the LAN.
+let qrURL = null;
+async function renderOnboardingQR() {
+  if (qrURL === null) {
+    qrURL = location.origin;
+    if (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
+      try {
+        const { urls } = await (await fetch('/addrs')).json();
+        if (urls?.length) qrURL = urls[0];
+      } catch { /* offline relay endpoint; keep origin */ }
+    }
+  }
+  els.qrWrap.hidden = !drawQR(els.qrCanvas, qrURL);
 }
 
 export function showSessionView(peer) {
@@ -101,11 +123,19 @@ export function setComposerEnabled(on) {
 
 // Shows the SAS and gates the composer behind explicit user confirmation.
 // onConfirm fires when the user attests the codes match; onMismatch when
-// they report a difference (the caller should end the session).
-export function markSessionOpen(sas, { onConfirm, onMismatch }) {
-  els.sessionPeerSub.textContent = 'Verify the security code on both devices';
+// they report a difference (the caller should end the session). `trusted`
+// skips the gate for devices already verified once (TOFU).
+export function markSessionOpen(sas, { trusted = false, onConfirm, onMismatch }) {
   els.sasCode.textContent = sas.slice(0, 3) + ' ' + sas.slice(3);
   els.sas.hidden = false;
+  if (trusted) {
+    els.sessionPeerSub.textContent = 'End-to-end encrypted · trusted device';
+    els.sasVerify.hidden = true;
+    setComposerEnabled(true);
+    els.textInput.focus();
+    return;
+  }
+  els.sessionPeerSub.textContent = 'Verify the security code on both devices';
   els.sasVerify.hidden = false;
   setComposerEnabled(false);
   els.sasConfirm.onclick = () => {
@@ -178,6 +208,9 @@ export function addFileItem(dir, meta, onCancel = null) {
   const settle = () => wrap.querySelector('.file-cancel')?.remove();
 
   return {
+    setStatus(text) {
+      status.textContent = text;
+    },
     progress(bytes) {
       const pct = meta.size ? Math.min(100, (bytes / meta.size) * 100) : 100;
       fill.style.width = pct.toFixed(1) + '%';

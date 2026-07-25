@@ -43,6 +43,13 @@ share text or files.
   derived from the session's public keys, and **sending is locked until you
   confirm the codes match** on each device. Matching codes mean no one (not
   even the relay) is between you; "Codes differ" closes the session.
+- **Trust on first use** — each browser keeps a long-term identity key
+  (non-extractable, IndexedDB) that signs the session key. Once you confirm
+  the SAS against a device, its fingerprint is pinned and later sessions
+  with it verify automatically ("trusted device").
+- **QR onboarding** — when you're alone, the page shows a QR code of the
+  LAN URL, generated entirely locally (no external QR service ever sees
+  your address).
 - **Resilient signaling** — the SSE stream sends keep-alive pings, and a
   dropped stream that reconnects within ~15 s resumes the same identity, so
   active sessions survive brief network blips without spurious churn.
@@ -72,10 +79,31 @@ share text or files.
   Access API where available (Chromium); elsewhere they are assembled in
   memory, so multi-GB transfers are limited by the receiving device's RAM
   (the receiver is warned above 1 GiB).
-- Transfers can be cancelled mid-flight from either side.
+- Transfers can be cancelled mid-flight from either side; multiple files
+  queue visibly and each queued item can be cancelled before its turn.
 - The UI follows the system light/dark preference and is fully keyboard
   navigable.
+- Installable as a PWA (manifest + service worker). The shell is fetched
+  network-first, so you normally run exactly what the binary serves; the
+  cached copy only kicks in when the relay is unreachable.
 - Strictly 1-to-1: selecting a new peer closes the current session.
+
+## Certificate warning & the actual security model
+
+The HTTPS certificate is self-signed and minted fresh in RAM on every run,
+so every browser shows a one-time warning. That is expected: on a LAN there
+is no CA that could vouch for a private IP address. **The lock icon is not
+the security boundary here** — transport TLS only protects the signaling
+metadata. What protects your content is the end-to-end layer:
+
+1. ECDH → HKDF → AES-256-GCM on every frame, keys never leave the browsers.
+2. The 6-digit SAS you compare and confirm on both screens — this is what
+   actually rules out a man-in-the-middle, including a malicious relay.
+3. TOFU pinning, so a device only needs that ceremony once.
+
+If you prefer to silence the browser warning permanently, import the
+printed certificate into your OS/browser trust store, or front LanBeam with
+your own certificate — neither changes the E2E guarantees above.
 
 ## Development
 

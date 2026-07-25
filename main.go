@@ -9,6 +9,7 @@ package main
 import (
 	"crypto/tls"
 	"embed"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -46,6 +47,7 @@ func main() {
 	mux.Handle("/events", api)
 	mux.Handle("/signal", api)
 	mux.Handle("/healthz", api)
+	mux.HandleFunc("GET /addrs", addrsHandler(*addr))
 
 	server := &http.Server{
 		Addr:              *addr,
@@ -80,6 +82,21 @@ func main() {
 
 	if err := server.ListenAndServeTLS("", ""); err != http.ErrServerClosed {
 		log.Fatalf("https listener: %v", err)
+	}
+}
+
+// addrsHandler lists the HTTPS URLs other LAN devices can reach, so the UI
+// can render an onboarding QR code locally (never via an external service).
+func addrsHandler(addr string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		urls := []string{}
+		if _, port, err := net.SplitHostPort(addr); err == nil && port != "0" {
+			for _, ip := range signal.LANAddresses() {
+				urls = append(urls, fmt.Sprintf("https://%s:%s", ip, port))
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"urls": urls})
 	}
 }
 

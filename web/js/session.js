@@ -7,7 +7,10 @@
 //         "file-decline"|"file-done"|"file-cancel", ...}
 //   0x02  raw file chunk bytes (transfers are strictly sequential)
 
-import { generateKeyPair, exportPublicKey, deriveSession, encryptFrame, decryptFrame } from './crypto.js';
+import {
+  generateKeyPair, exportPublicKey, deriveSession, encryptFrame, decryptFrame,
+  deviceIdentity, signSessionKey, verifySessionKey, fingerprintOf,
+} from './crypto.js';
 
 const CHUNK_SIZE = 16 * 1024;          // safe across all target browsers
 const HIGH_WATER = 1 << 20;            // pause sending above 1 MiB buffered
@@ -20,15 +23,17 @@ const FRAME_CHUNK = 0x02;
 const RTC_CONFIG = { iceServers: [] };
 
 export class Session extends EventTarget {
-  peer;                 // PeerInfo of the remote side
-  sas = null;           // 6-digit verification code, set once keys derive
-  state = 'connecting'; // connecting | open | closed
+  peer;                   // PeerInfo of the remote side
+  sas = null;             // 6-digit verification code, set once keys derive
+  peerFingerprint = null; // hex fingerprint of the peer's long-term identity (TOFU)
+  state = 'connecting';   // connecting | open | closed
 
   #signaling;
   #pc;
   #channel = null;
   #keyPair = null;
   #myPub = null;
+  #identity = null;
   #aesKey = null;
   #initiator;
   #recvQueue = Promise.resolve(); // serializes async decrypt per message order
@@ -62,11 +67,22 @@ export class Session extends EventTarget {
   async start() {
     this.#keyPair = await generateKeyPair();
     this.#myPub = await exportPublicKey(this.#keyPair);
+    this.#identity = await deviceIdentity(); // null when storage is unavailable
     if (this.#initiator) {
       const offer = await this.#pc.createOffer();
       await this.#pc.setLocalDescription(offer);
-      await this.#send({ kind: 'offer', sdp: this.#pc.localDescription.sdp, pub: this.#myPub });
+      await this.#send({ kind: 'offer', sdp: this.#pc.localDescription.sdp, pub: this.#myPub, ...(await this.#identityFields()) });
     }
+  }
+
+  // TOFU: the long-term identity key signs the ephemeral session key, so a
+  // peer that pinned our fingerprint can recognize us across sessions.
+  async #identityFields() {
+    if (!this.#identity) return {};
+    return {
+      idPub: this.#identity.pubB64,
+      sig: await signSessionKey(this.#identity, this.#myPub),
+    };
   }
 
   // Handles a relayed signaling message from our peer.
@@ -74,15 +90,15 @@ export class Session extends EventTarget {
     try {
       switch (data.kind) {
         case 'offer': {
-          await this.#deriveKey(data.pub);
+          await this.#deriveKey(data);
           await this.#pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
           const answer = await this.#pc.createAnswer();
           await this.#pc.setLocalDescription(answer);
-          await this.#send({ kind: 'answer', sdp: this.#pc.localDescription.sdp, pub: this.#myPub });
+          await this.#send({ kind: 'answer', sdp: this.#pc.localDescription.sdp, pub: this.#myPub, ...(await this.#identityFields()) });
           break;
         }
         case 'answer':
-          await this.#deriveKey(data.pub);
+          await this.#deriveKey(data);
           await this.#pc.setRemoteDescription({ type: 'answer', sdp: data.sdp });
           break;
         case 'ice':
@@ -178,7 +194,14 @@ export class Session extends EventTarget {
 
   // ---- internals ----------------------------------------------------------
 
-  async #deriveKey(theirPub) {
+  async #deriveKey({ pub: theirPub, idPub, sig }) {
+    if (idPub && sig) {
+      // A forged signature means someone is splicing identities — abort.
+      if (!(await verifySessionKey(idPub, sig, theirPub))) {
+        throw new Error('peer identity signature invalid');
+      }
+      this.peerFingerprint = await fingerprintOf(idPub);
+    }
     const { key, sas } = await deriveSession(this.#keyPair, this.#myPub, theirPub);
     this.#aesKey = key;
     this.sas = sas;
@@ -205,7 +228,7 @@ export class Session extends EventTarget {
   #maybeOpen() {
     if (this.state === 'connecting' && this.#aesKey && this.#channel?.readyState === 'open') {
       this.state = 'open';
-      this.#emit('open', { sas: this.sas });
+      this.#emit('open', { sas: this.sas, fingerprint: this.peerFingerprint });
     }
   }
 

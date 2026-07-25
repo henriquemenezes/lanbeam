@@ -92,15 +92,24 @@ async function openSession(peer, initiator, firstSignal = null) {
   ui.showSessionView(peer);
 
   session.addEventListener('open', (e) => {
-    ui.markSessionOpen(e.detail.sas, {
-      onConfirm: () => { sasConfirmed = true; },
+    const { sas, fingerprint } = e.detail;
+    const trusted = fingerprint !== null && isTrustedDevice(fingerprint);
+    if (trusted) sasConfirmed = true;
+    ui.markSessionOpen(sas, {
+      trusted,
+      onConfirm: () => {
+        sasConfirmed = true;
+        if (fingerprint) rememberTrustedDevice(fingerprint);
+      },
       onMismatch: () => {
         teardownSession('Security codes did not match');
         ui.showPeersView();
         ui.toast('Codes differ: the connection is not trustworthy and was closed.', 'error');
       },
     });
-    ui.toast(`Secure channel with ${peer.name} — confirm the code to start sharing`);
+    ui.toast(trusted
+      ? `Secure channel with ${peer.name} — device verified earlier`
+      : `Secure channel with ${peer.name} — confirm the code to start sharing`);
   });
 
   session.addEventListener('closed', (e) => {
@@ -171,6 +180,33 @@ async function openSession(peer, initiator, firstSignal = null) {
   if (firstSignal) await session.handleSignal(firstSignal);
 }
 
+// ---- trusted devices (TOFU) -------------------------------------------------
+// Fingerprints of long-term identity keys whose SAS the user confirmed once.
+// A pinned device auto-verifies later sessions; anyone else still gets the
+// explicit SAS gate. Cleared along with the rest of site data.
+
+const TRUST_KEY = 'lanbeam-trusted';
+
+function trustedDevices() {
+  try {
+    return JSON.parse(localStorage.getItem(TRUST_KEY)) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+function isTrustedDevice(fingerprint) {
+  return Boolean(trustedDevices()[fingerprint]);
+}
+
+function rememberTrustedDevice(fingerprint) {
+  try {
+    const all = trustedDevices();
+    all[fingerprint] = { verifiedAt: Date.now() };
+    localStorage.setItem(TRUST_KEY, JSON.stringify(all));
+  } catch { /* storage full/blocked: trust stays per-session */ }
+}
+
 function teardownSession(reason) {
   const s = session;
   session = null; // prevent the 'closed' handler from double-navigating
@@ -203,21 +239,42 @@ function sendCurrentText() {
   }).catch(() => ui.toast('Send failed', 'error'));
 }
 
+// Files transfer strictly one at a time, but any number can be queued; each
+// queued item shows its state and can be cancelled before or during its turn.
+let activeEntry = null;
+
 function sendFiles(files) {
   if (!session || session.state !== 'open' || !sasConfirmed) return;
   for (const file of files) {
     const forPeer = session;
+    const entry = { skipped: false };
+    const item = ui.addFileItem('out', { name: file.name, size: file.size }, () => {
+      if (activeEntry === entry) {
+        forPeer.cancelOutgoing();
+      } else if (!entry.skipped) {
+        entry.skipped = true;
+        item.fail('Cancelled');
+      }
+    });
+    item.setStatus('Queued');
     sendQueue = sendQueue.then(async () => {
-      if (session !== forPeer || forPeer.state !== 'open') return;
-      outgoingItem = ui.addFileItem('out', { name: file.name, size: file.size }, () => forPeer.cancelOutgoing());
+      if (entry.skipped) return;
+      if (session !== forPeer || forPeer.state !== 'open') {
+        item.fail('Session closed');
+        return;
+      }
+      activeEntry = entry;
+      outgoingItem = item;
+      item.setStatus('Sending…');
       try {
         await forPeer.sendFile(file);
-        outgoingItem.finish();
+        item.finish();
       } catch (err) {
-        if (err.message === 'declined') outgoingItem.fail('Declined by peer');
-        else if (err.message === 'cancelled') outgoingItem.fail('Cancelled');
-        else outgoingItem.fail('Transfer failed');
+        if (err.message === 'declined') item.fail('Declined by peer');
+        else if (err.message === 'cancelled') item.fail('Cancelled');
+        else item.fail('Transfer failed');
       } finally {
+        activeEntry = null;
         outgoingItem = null;
       }
     });
@@ -265,5 +322,11 @@ view.addEventListener('drop', (e) => {
 });
 
 window.addEventListener('pagehide', () => teardownSession('Page closed'));
+
+// PWA: installable app shell with an offline fallback (network-first, so
+// users normally run exactly what the binary serves).
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => { /* optional */ });
+}
 
 signaling.connect();
