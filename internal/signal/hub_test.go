@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func joinT(t *testing.T, h *Hub, ua string) *Peer {
@@ -176,11 +177,164 @@ func TestNamesAndDeviceKinds(t *testing.T) {
 		"Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile":        "phone",
 		"Mozilla/5.0 (Linux; Android 14; SM-X910)":               "tablet",
 		"Mozilla/5.0 (Windows NT 10.0; Win64; x64)":              "desktop",
-		"":                                                       "desktop",
+		"": "desktop",
 	}
 	for ua, want := range cases {
 		if got := deviceKind(ua); got != want {
 			t.Errorf("deviceKind(%q) = %q, want %q", ua, got, want)
+		}
+	}
+}
+
+func TestDetachWithoutResumeKeyRemovesImmediately(t *testing.T) {
+	h := NewHub()
+	a := joinT(t, h, "ua-a")
+	drain(t, a, "welcome")
+	b := joinT(t, h, "ua-b")
+	drain(t, b, "welcome")
+	drain(t, a, "peer-joined")
+
+	b.Detach()
+	drain(t, a, "peer-left")
+	if h.Count() != 1 {
+		t.Fatalf("Count = %d, want 1", h.Count())
+	}
+}
+
+func TestResumeKeepsIdentityAndSuppressesChurn(t *testing.T) {
+	h := NewHub()
+	h.Grace = time.Minute // ample; resume happens synchronously below
+	a := joinT(t, h, "ua-a")
+	drain(t, a, "welcome")
+
+	b1, err := h.Join("ua-b", "resume-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenB := welcomeToken(t, drain(t, b1, "welcome"))
+	drain(t, a, "peer-joined")
+
+	b1.Detach()
+	// Within the grace window a should NOT hear peer-left.
+	select {
+	case ev := <-a.Events():
+		t.Fatalf("unexpected event for a during grace: %q", ev.Type)
+	default:
+	}
+
+	b2, err := h.Join("ua-b", "resume-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b2.ID() != b1.ID() {
+		t.Fatalf("resumed ID = %q, want %q", b2.ID(), b1.ID())
+	}
+	if tok := welcomeToken(t, drain(t, b2, "welcome")); tok != tokenB {
+		t.Fatalf("resumed token changed")
+	}
+	// No spurious churn for a.
+	select {
+	case ev := <-a.Events():
+		t.Fatalf("unexpected event for a after resume: %q", ev.Type)
+	default:
+	}
+	// The token still relays after resume.
+	if err := h.Relay(tokenB, a.ID(), json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("relay after resume: %v", err)
+	}
+	drain(t, a, "signal")
+
+	// A stale detach from the first attachment must be a no-op now.
+	b1.Detach()
+	if h.Count() != 2 {
+		t.Fatalf("stale detach removed peer: Count = %d, want 2", h.Count())
+	}
+}
+
+func TestGraceExpiryRemovesDetachedPeer(t *testing.T) {
+	h := NewHub()
+	h.Grace = 10 * time.Millisecond
+	a := joinT(t, h, "ua-a")
+	drain(t, a, "welcome")
+	b, err := h.Join("ua-b", "resume-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain(t, b, "welcome")
+	drain(t, a, "peer-joined")
+
+	b.Detach()
+	deadline := time.After(2 * time.Second)
+	for h.Count() != 1 {
+		select {
+		case <-deadline:
+			t.Fatal("detached peer never expired")
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	ev := <-a.Events()
+	if ev.Type != "peer-left" {
+		t.Fatalf("got %q, want peer-left", ev.Type)
+	}
+}
+
+func TestJoinRejectsBeyondMaxPeers(t *testing.T) {
+	h := NewHub()
+	h.MaxPeers = 2
+	joinT(t, h, "ua-1")
+	joinT(t, h, "ua-2")
+	if _, err := h.Join("ua-3", ""); !errors.Is(err, ErrTooManyPeers) {
+		t.Fatalf("got %v, want ErrTooManyPeers", err)
+	}
+	if h.Count() != 2 {
+		t.Fatalf("Count = %d, want 2", h.Count())
+	}
+}
+
+func TestRelayRateLimit(t *testing.T) {
+	h := NewHub()
+	h.RelayRate = 0.001 // effectively no refill during the test
+	h.RelayBurst = 3
+	a := joinT(t, h, "ua-a")
+	tokenA := welcomeToken(t, drain(t, a, "welcome"))
+	b := joinT(t, h, "ua-b")
+	drain(t, b, "welcome")
+	drain(t, a, "peer-joined")
+
+	for i := 0; i < 3; i++ {
+		if err := h.Relay(tokenA, b.ID(), json.RawMessage(`{}`)); err != nil {
+			t.Fatalf("relay %d within burst failed: %v", i, err)
+		}
+	}
+	if err := h.Relay(tokenA, b.ID(), json.RawMessage(`{}`)); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("got %v, want ErrRateLimited", err)
+	}
+}
+
+func TestRelayCountAndBrowserLabels(t *testing.T) {
+	h := NewHub()
+	a := joinT(t, h, "ua-a")
+	tokenA := welcomeToken(t, drain(t, a, "welcome"))
+	b := joinT(t, h, "ua-b")
+	drain(t, b, "welcome")
+	drain(t, a, "peer-joined")
+	if err := h.Relay(tokenA, b.ID(), json.RawMessage(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if n := h.RelayCount(); n != 1 {
+		t.Fatalf("RelayCount = %d, want 1", n)
+	}
+
+	cases := map[string]string{
+		"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36": "Chrome · Windows",
+		"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Gecko/20100101 Firefox/121.0":          "Firefox · macOS",
+		"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Version/17.0 Safari/604.1":      "Safari · iOS",
+		"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Edg/120.0 Chrome/120 Safari/537.36": "Edge · Linux",
+		"curl/8.0": "Browser",
+	}
+	for ua, want := range cases {
+		if got := browserLabel(ua); got != want {
+			t.Errorf("browserLabel(%q) = %q, want %q", ua, got, want)
 		}
 	}
 }

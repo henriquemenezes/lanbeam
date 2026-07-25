@@ -117,16 +117,19 @@ async function openSession(peer, initiator, firstSignal = null) {
 
   session.addEventListener('file-offer', async (e) => {
     const meta = e.detail.meta;
-    const canStream = 'showSaveFilePicker' in window;
+    // Small files assemble in RAM and auto-download; big ones stream straight
+    // to disk (File System Access API) so size is bounded by disk, not RAM.
+    const STREAM_THRESHOLD = 256 * 1024 * 1024;
+    const wantStream = 'showSaveFilePicker' in window && meta.size > STREAM_THRESHOLD;
     // Without streaming, the whole file is assembled in RAM; warn from 1 GiB.
-    const warning = !canStream && meta.size > 1 << 30
+    const warning = !wantStream && meta.size > 1 << 30
       ? `This browser keeps the whole file in memory while receiving — ${ui.formatBytes(meta.size)} may crash the tab.`
       : '';
     const accept = await ui.askFileOffer(peer.name, meta, warning);
     if (!session) return;
 
     let writer = null;
-    if (accept && canStream) {
+    if (accept && wantStream) {
       // Still inside the accept-click user gesture, so the picker may open.
       try {
         const handle = await window.showSaveFilePicker({ suggestedName: meta.name });

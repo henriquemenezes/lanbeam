@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+      - name: gofmt
+        run: make fmt
+      - name: go vet
+        run: make vet
+      - name: staticcheck
+        run: make staticcheck
+      - name: build
+        run: make build
+      - name: tests (race)
+        run: make test
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: eslint
+        run: make lint-js
+
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: install playwright-core + chromium
+        working-directory: test
+        run: |
+          npm install
+          npm exec -- playwright-core install --with-deps chromium
+      - name: smoke test
+        run: node test/smoke.mjs
