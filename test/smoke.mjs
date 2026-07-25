@@ -1,19 +1,95 @@
 // Browser smoke test: two tabs discover each other via the local relay,
-// establish the encrypted WebRTC session, and exchange text + a file.
-// Run: node test/smoke.mjs (server must be listening on localhost:8099).
+// establish the encrypted WebRTC session, confirm the SAS, and exchange
+// text + a file (integrity-checked after the crypto round-trip).
+//
+// Hermetic: builds and starts the server itself on an ephemeral port.
+// Run: node test/smoke.mjs
+//
+// Dependency resolution (first match wins):
+//   playwright-core:  normal `require('playwright-core')` (e.g. after
+//                     `npm install` in test/), else $PLAYWRIGHT_CORE_PATH.
+//   chromium binary:  $CHROME_PATH, else newest ~/.cache/ms-playwright
+//                     chromium, else chromium/google-chrome on $PATH,
+//                     else playwright-core's own registry.
 
 import { createRequire } from 'node:module';
-import { readFileSync } from 'node:fs';
+import { spawn, execFileSync } from 'node:child_process';
+import { readFileSync, readdirSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir, homedir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert';
 
 const require = createRequire(import.meta.url);
-const { chromium } = require('/home/hamsa/.npm/_npx/9833c18b2d85bc59/node_modules/playwright-core');
+const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-const EXECUTABLE = `${process.env.HOME}/.cache/ms-playwright/chromium-1217/chrome-linux64/chrome`;
-const URL = 'http://localhost:8099';
+function resolvePlaywright() {
+  try {
+    return require('playwright-core');
+  } catch {
+    const p = process.env.PLAYWRIGHT_CORE_PATH;
+    if (p) return require(p);
+    console.error('playwright-core not found: run `npm install` in test/ or set PLAYWRIGHT_CORE_PATH');
+    process.exit(2);
+  }
+}
 
+function resolveChromium() {
+  if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
+  const cache = join(homedir(), '.cache', 'ms-playwright');
+  if (existsSync(cache)) {
+    const dirs = readdirSync(cache).filter((d) => d.startsWith('chromium-')).sort().reverse();
+    for (const d of dirs) {
+      for (const sub of ['chrome-linux64/chrome', 'chrome-linux/chrome']) {
+        const p = join(cache, d, sub);
+        if (existsSync(p)) return p;
+      }
+    }
+  }
+  for (const bin of ['chromium', 'chromium-browser', 'google-chrome']) {
+    try {
+      return execFileSync('command', ['-v', bin], { encoding: 'utf8', shell: '/bin/sh' }).trim();
+    } catch { /* keep looking */ }
+  }
+  return undefined; // let playwright-core try its own registry
+}
+
+const freePort = () => new Promise((resolve, reject) => {
+  const srv = createServer();
+  srv.listen(0, '127.0.0.1', () => {
+    const { port } = srv.address();
+    srv.close(() => resolve(port));
+  });
+  srv.on('error', reject);
+});
+
+// ---- build & start the server on an ephemeral port -------------------------
+
+const workDir = mkdtempSync(join(tmpdir(), 'lanbeam-smoke-'));
+const binPath = join(workDir, 'lanbeam');
+execFileSync('go', ['build', '-o', binPath, '.'], { cwd: projectRoot, stdio: 'inherit' });
+
+const port = await freePort();
+const URL = `http://127.0.0.1:${port}`;
+const server = spawn(binPath, ['-http', `127.0.0.1:${port}`, '-addr', '127.0.0.1:0'], { stdio: 'ignore' });
+
+const deadline = Date.now() + 10000;
+for (;;) {
+  try {
+    const res = await fetch(`${URL}/healthz`);
+    if (res.ok) break;
+  } catch { /* not up yet */ }
+  if (Date.now() > deadline) {
+    console.error('server did not become ready');
+    process.exit(2);
+  }
+  await new Promise((r) => setTimeout(r, 100));
+}
+
+const { chromium } = resolvePlaywright();
 const browser = await chromium.launch({
-  executablePath: EXECUTABLE,
+  executablePath: resolveChromium(),
   headless: true,
   args: ['--no-sandbox'],
 });
@@ -50,6 +126,15 @@ try {
   assert.strictEqual(sasA, sasB, 'verification codes must match');
   console.log('✓ session open, SAS match:', sasA);
 
+  // The composer stays locked until the SAS is confirmed on each device.
+  assert.ok(await a.locator('#text-input').isDisabled(), 'composer must be locked before SAS confirmation');
+  assert.ok(await a.locator('#send-btn').isDisabled(), 'send must be locked before SAS confirmation');
+  await a.click('#sas-confirm');
+  await b.click('#sas-confirm');
+  await a.waitForSelector('#text-input:not([disabled])');
+  await b.waitForSelector('#text-input:not([disabled])');
+  console.log('✓ SAS confirmation unlocks the composer');
+
   // Text A -> B.
   const secret = 'hunter2-⚡-token';
   await a.fill('#text-input', secret);
@@ -80,10 +165,34 @@ try {
   assert.ok(got.equals(payload), 'file content must survive encryption round-trip');
   console.log('✓ file B→A transferred intact (65 KB)');
 
+  // Sender-side cancel: B offers another file and cancels while A's accept
+  // dialog is still open; B's bubble must settle as "Cancelled".
+  await b.setInputFiles('#file-input', {
+    name: 'cancelled.bin', mimeType: 'application/octet-stream', buffer: payload,
+  });
+  await a.waitForSelector('#offer-dialog[open]');
+  await b.click('.feed-item.out .file-cancel');
+  await b.waitForFunction(() => [...document.querySelectorAll('.feed-item.out .file-status')]
+    .some((el) => el.textContent === 'Cancelled'));
+  await a.click('#offer-decline'); // clear the stale dialog
+  console.log('✓ transfer cancel settles the sender');
+
   // Session teardown returns both to the radar.
   await a.click('#session-back');
   await b.waitForSelector('#peers-view:not([hidden])', { timeout: 10000 });
   console.log('✓ session close propagates');
+
+  // Resume: B's SSE stream dies (page reload) and reconnects with the
+  // persisted resume key inside the grace window, so B keeps the same
+  // identity and A sees no roster churn (no peer-left/peer-joined flicker).
+  const nameBefore = await b.locator('#self-name').textContent();
+  await b.reload();
+  await b.waitForSelector('#self-chip:not([hidden])');
+  assert.strictEqual(await b.locator('#self-name').textContent(), nameBefore,
+    'B must resume the same identity after its stream drops');
+  assert.strictEqual(await a.locator('.peer').count(), 1, 'A roster must stay stable');
+  assert.strictEqual(await a.locator('.peer-name').first().textContent(), nameBefore);
+  console.log('✓ SSE reconnect resumes the same identity');
 
   if (errors.length) {
     console.error('page errors:', errors);
@@ -92,4 +201,6 @@ try {
   console.log('\nALL SMOKE TESTS PASSED');
 } finally {
   await browser.close();
+  server.kill('SIGTERM');
+  rmSync(workDir, { recursive: true, force: true });
 }

@@ -1,0 +1,12 @@
+{
+  "name": "lanbeam-smoke",
+  "private": true,
+  "description": "Dev-only dependencies for the browser smoke test (node test/smoke.mjs).",
+  "type": "module",
+  "scripts": {
+    "smoke": "node smoke.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.45.0"
+  }
+}
