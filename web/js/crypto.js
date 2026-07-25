@@ -49,6 +49,92 @@ export async function deriveSession(keyPair, myPubB64, theirPubB64) {
   return { key: aesKey, sas };
 }
 
+// ---- long-term device identity (trust-on-first-use) -------------------------
+//
+// Each browser keeps a persistent ECDSA P-256 keypair in IndexedDB (private
+// key non-extractable). Sessions sign their ephemeral ECDH public key with
+// it, so once a user has verified the SAS against a device, its identity
+// fingerprint can be pinned and later sessions auto-verify.
+
+function idbOpen() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open('lanbeam', 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('kv');
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function idbGet(db, key) {
+  return new Promise((resolve, reject) => {
+    const req = db.transaction('kv').objectStore('kv').get(key);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function idbPut(db, key, value) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('kv', 'readwrite');
+    tx.objectStore('kv').put(value, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+// Loads (or creates) this browser's long-term identity. Returns
+// { keyPair, pubB64 } or null when persistent storage is unavailable —
+// callers then simply fall back to per-session SAS verification.
+export async function deviceIdentity() {
+  try {
+    const db = await idbOpen();
+    let keyPair = await idbGet(db, 'identity');
+    if (!keyPair) {
+      keyPair = await crypto.subtle.generateKey(
+        { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify'],
+      );
+      await idbPut(db, 'identity', keyPair);
+    }
+    const raw = await crypto.subtle.exportKey('raw', keyPair.publicKey);
+    return { keyPair, pubB64: bytesToBase64(new Uint8Array(raw)) };
+  } catch {
+    return null;
+  }
+}
+
+// Signs the session's ephemeral public key with the device identity.
+export async function signSessionKey(identity, ephemeralPubB64) {
+  const sig = await crypto.subtle.sign(
+    { name: 'ECDSA', hash: 'SHA-256' },
+    identity.keyPair.privateKey,
+    base64ToBytes(ephemeralPubB64),
+  );
+  return bytesToBase64(new Uint8Array(sig));
+}
+
+// Verifies a peer's signature over its ephemeral public key.
+export async function verifySessionKey(idPubB64, sigB64, ephemeralPubB64) {
+  try {
+    const idPub = await crypto.subtle.importKey(
+      'raw', base64ToBytes(idPubB64),
+      { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'],
+    );
+    return await crypto.subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      idPub, base64ToBytes(sigB64), base64ToBytes(ephemeralPubB64),
+    );
+  } catch {
+    return false;
+  }
+}
+
+// Hex SHA-256 fingerprint of an identity public key — the value pinned in
+// the trusted-devices store.
+export async function fingerprintOf(idPubB64) {
+  const digest = await crypto.subtle.digest('SHA-256', base64ToBytes(idPubB64));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 // Frame layout on the wire: 12-byte random IV followed by ciphertext.
 export async function encryptFrame(key, plainBytes) {
   const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));

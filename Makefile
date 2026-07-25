@@ -25,10 +25,11 @@ cover:
 	$(GO) tool cover -func=cover.out | tail -1
 
 smoke:
+	node test/qr.test.mjs
 	node test/smoke.mjs
 
 lint-js:
-	npm exec --yes eslint@9 -- web/js test/smoke.mjs eslint.config.mjs
+	npm exec --yes eslint@9 -- web/js web/sw.js test eslint.config.mjs
 
 ci: fmt vet staticcheck build test lint-js smoke
 	@echo "CI green"

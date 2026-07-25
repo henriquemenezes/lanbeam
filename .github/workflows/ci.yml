@@ -48,5 +48,7 @@ jobs:
         run: |
           npm install
           npm exec -- playwright-core install --with-deps chromium
+      - name: qr encoder test
+        run: node test/qr.test.mjs
       - name: smoke test
         run: node test/smoke.mjs

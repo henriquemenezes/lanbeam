@@ -194,6 +194,15 @@ try {
   assert.strictEqual(await a.locator('.peer-name').first().textContent(), nameBefore);
   console.log('✓ SSE reconnect resumes the same identity');
 
+  // TOFU: both sides confirmed the SAS earlier, so a second session with the
+  // same device must auto-verify — composer unlocks without the gate.
+  await a.locator('.peer').first().click();
+  await a.waitForSelector('#sas:not([hidden])', { timeout: 15000 });
+  await a.waitForSelector('#text-input:not([disabled])', { timeout: 5000 });
+  assert.ok(await a.locator('#sas-verify').isHidden(), 'trusted session must skip the SAS gate');
+  await b.waitForSelector('#text-input:not([disabled])', { timeout: 5000 });
+  console.log('✓ TOFU: previously verified device auto-trusts');
+
   if (errors.length) {
     console.error('page errors:', errors);
     process.exit(1);

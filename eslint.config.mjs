@@ -45,6 +45,15 @@ const browserGlobals = {
   TextDecoder: 'readonly',
   btoa: 'readonly',
   atob: 'readonly',
+  indexedDB: 'readonly',
+};
+
+const workerGlobals = {
+  self: 'readonly',
+  caches: 'readonly',
+  fetch: 'readonly',
+  URL: 'readonly',
+  location: 'readonly',
 };
 
 const nodeGlobals = {
@@ -64,6 +73,15 @@ export default [
       ecmaVersion: 2023,
       sourceType: 'module',
       globals: browserGlobals,
+    },
+    rules,
+  },
+  {
+    files: ['web/sw.js'],
+    languageOptions: {
+      ecmaVersion: 2023,
+      sourceType: 'script',
+      globals: workerGlobals,
     },
     rules,
   },

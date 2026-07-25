@@ -274,6 +274,25 @@ main {
   color: var(--accent-2);
 }
 
+.qr-wrap {
+  margin-top: 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+#qr-canvas {
+  width: 148px;
+  height: 148px;
+  image-rendering: pixelated;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: #fff;
+}
+
+.qr-caption { font-size: 0.75rem; color: var(--text-dim); margin: 0; }
+
 .self-chip {
   position: absolute;
   bottom: max(20px, env(safe-area-inset-bottom));
