@@ -305,11 +305,19 @@ main {
   border: 1px solid var(--border);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
+  font: inherit;
   font-size: 0.88rem;
   color: var(--text-dim);
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, transform 0.1s;
 }
 
+.self-chip:hover { border-color: rgba(99, 102, 241, 0.5); color: var(--text); }
+.self-chip:active { transform: scale(0.98); }
 .self-chip strong { color: var(--text); }
+
+.self-edit { opacity: 0.6; flex-shrink: 0; }
+.self-chip:hover .self-edit { opacity: 1; color: var(--accent-2); }
 
 .self-icon { display: grid; place-items: center; }
 .self-icon svg { width: 18px; height: 18px; color: var(--accent-2); }
@@ -430,6 +438,39 @@ main {
   flex-direction: column;
   gap: 12px;
   overscroll-behavior: contain;
+}
+
+/* Placeholder shown while the peer decides / the channel comes up. */
+.feed-waiting {
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 0 24px;
+  text-align: center;
+  color: var(--text-dim);
+  font-size: 0.85rem;
+}
+
+.feed-waiting p { margin: 0; }
+
+.waiting-dots { display: flex; gap: 7px; }
+
+.waiting-dots span {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent-2);
+  animation: waiting-pulse 1.2s ease-in-out infinite;
+}
+
+.waiting-dots span:nth-child(2) { animation-delay: 0.15s; }
+.waiting-dots span:nth-child(3) { animation-delay: 0.3s; }
+
+@keyframes waiting-pulse {
+  0%, 100% { opacity: 0.25; transform: scale(0.8); }
+  40% { opacity: 1; transform: scale(1); }
 }
 
 .feed-item { display: flex; }
@@ -626,6 +667,83 @@ main {
 .dialog h3 { margin: 0 0 10px; letter-spacing: -0.02em; }
 .dialog p { color: var(--text-dim); margin: 0 0 14px; }
 .dialog p strong { color: var(--text); }
+
+/* Incoming connection request */
+
+.connect-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.connect-icon {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  flex-shrink: 0;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--accent-2);
+}
+
+.connect-icon svg { width: 24px; height: 24px; }
+.connect-who { min-width: 0; }
+.connect-head h3 { margin: 0; word-break: break-word; }
+
+/* These win over `.dialog p`, which would otherwise reset their margins. */
+.dialog p.connect-label { margin: 2px 0 0; font-size: 0.78rem; }
+
+.dialog p.connect-trust {
+  margin: -4px 0 12px;
+  padding: 9px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 0.8rem;
+}
+
+.dialog p.connect-trust.trusted {
+  border-color: rgba(52, 211, 153, 0.4);
+  background: rgba(52, 211, 153, 0.08);
+  color: var(--success);
+}
+
+.dialog p.connect-countdown {
+  margin: 0 0 18px;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Rename field */
+
+.text-field {
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.95rem;
+  transition: border-color 0.15s;
+}
+
+.text-field:focus { border-color: rgba(99, 102, 241, 0.55); }
+.text-field::placeholder { color: var(--text-dim); }
+.text-field:disabled { opacity: 0.5; }
+
+.dialog p.field-error {
+  margin: 0 0 8px;
+  font-size: 0.8rem;
+  color: var(--danger);
+}
+
+#name-form .dialog-actions { margin-top: 14px; }
+.btn:disabled { opacity: 0.5; cursor: default; }
 
 .offer-file {
   display: flex;

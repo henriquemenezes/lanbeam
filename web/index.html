@@ -48,10 +48,11 @@
         </div>
       </div>
 
-      <div class="self-chip" id="self-chip" hidden>
+      <button type="button" class="self-chip" id="self-chip" hidden title="Change your device name">
         <span class="self-icon" id="self-icon"></span>
         <span>You are <strong id="self-name"></strong></span>
-      </div>
+        <svg class="self-edit" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+      </button>
     </section>
 
     <!-- Active session view -->
@@ -98,6 +99,40 @@
       <div class="drop-overlay" id="drop-overlay" hidden><div>Drop to send</div></div>
     </section>
   </main>
+
+  <!-- Incoming connection request: nothing opens until the user accepts -->
+  <dialog id="connect-dialog" class="dialog" aria-labelledby="connect-name">
+    <div class="connect-head">
+      <span class="connect-icon" id="connect-icon"></span>
+      <div class="connect-who">
+        <h3 id="connect-name"></h3>
+        <p class="connect-label" id="connect-label"></p>
+      </div>
+    </div>
+    <p>This device wants to open an <strong>encrypted connection</strong> with you. Nothing is sent or received until you accept.</p>
+    <p class="connect-trust" id="connect-trust"></p>
+    <p class="connect-countdown" id="connect-countdown" aria-live="polite"></p>
+    <div class="dialog-actions">
+      <button id="connect-decline" class="btn ghost">Decline</button>
+      <button id="connect-accept" class="btn primary">Accept</button>
+    </div>
+  </dialog>
+
+  <!-- Rename this device -->
+  <dialog id="name-dialog" class="dialog" aria-labelledby="name-title">
+    <h3 id="name-title">Your device name</h3>
+    <p>This is how other devices on this network see you.</p>
+    <form id="name-form" novalidate>
+      <input id="name-input" class="text-field" type="text" maxlength="24" autocomplete="off"
+             autocapitalize="words" spellcheck="false" aria-label="Device name"
+             aria-describedby="name-error" placeholder="e.g. Office laptop">
+      <p class="field-error" id="name-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" id="name-cancel" class="btn ghost">Cancel</button>
+        <button type="submit" id="name-save" class="btn primary">Save</button>
+      </div>
+    </form>
+  </dialog>
 
   <!-- Incoming file offer -->
   <dialog id="offer-dialog" class="dialog">
