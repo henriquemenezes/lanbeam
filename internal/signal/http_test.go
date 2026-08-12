@@ -364,3 +364,68 @@ func TestHTTPHealthz(t *testing.T) {
 		t.Fatalf("healthz peers = %d, want 1", health.Peers)
 	}
 }
+
+func postName(t *testing.T, baseURL, token, name string) (*http.Response, map[string]string) {
+	t.Helper()
+	body, err := json.Marshal(map[string]string{"token": token, "name": name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Post(baseURL+"/name", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var payload map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatalf("decoding /name response: %v", err)
+	}
+	return resp, payload
+}
+
+func TestHTTPRenameAndConflict(t *testing.T) {
+	hub := NewHub()
+	srv := newTestServer(t, hub, Options{})
+
+	a := openSSE(t, srv.URL, "")
+	defer a.close()
+	wa := a.welcome()
+	b := openSSE(t, srv.URL, "")
+	defer b.close()
+	wb := b.welcome()
+	a.mustNext("peer-joined")
+
+	resp, payload := postName(t, srv.URL, wa.Token, "  Living Room  PC ")
+	if resp.StatusCode != http.StatusOK || payload["name"] != "Living Room PC" {
+		t.Fatalf("POST /name = %d %v, want 200 with the normalized name", resp.StatusCode, payload)
+	}
+
+	var ev struct{ ID, Name string }
+	if err := json.Unmarshal(b.mustNext("peer-renamed").Data, &ev); err != nil {
+		t.Fatal(err)
+	}
+	if ev.ID != wa.You.ID || ev.Name != "Living Room PC" {
+		t.Fatalf("peer-renamed = %+v, want id=%q", ev, wa.You.ID)
+	}
+
+	// Conflicts, bad names and bad tokens each carry a user-facing message.
+	for _, tc := range []struct {
+		name  string
+		token string
+		want  int
+	}{
+		{"living room pc", wb.Token, http.StatusConflict},
+		{"   ", wb.Token, http.StatusBadRequest},
+		{strings.Repeat("x", MaxNameRunes+1), wb.Token, http.StatusBadRequest},
+		{"Fine", "bogus-token", http.StatusUnauthorized},
+	} {
+		resp, payload := postName(t, srv.URL, tc.token, tc.name)
+		if resp.StatusCode != tc.want {
+			t.Errorf("POST /name %q = %d, want %d", tc.name, resp.StatusCode, tc.want)
+		}
+		if payload["error"] == "" {
+			t.Errorf("POST /name %q: missing error message", tc.name)
+		}
+	}
+	b.expectQuiet(100 * time.Millisecond) // no event for a rejected rename
+}

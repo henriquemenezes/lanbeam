@@ -30,6 +30,20 @@ export const els = {
   textInput: document.getElementById('text-input'),
   sendBtn: document.getElementById('send-btn'),
   fileInput: document.getElementById('file-input'),
+  connectDialog: document.getElementById('connect-dialog'),
+  connectIcon: document.getElementById('connect-icon'),
+  connectName: document.getElementById('connect-name'),
+  connectLabel: document.getElementById('connect-label'),
+  connectTrust: document.getElementById('connect-trust'),
+  connectCountdown: document.getElementById('connect-countdown'),
+  connectAccept: document.getElementById('connect-accept'),
+  connectDecline: document.getElementById('connect-decline'),
+  nameDialog: document.getElementById('name-dialog'),
+  nameForm: document.getElementById('name-form'),
+  nameInput: document.getElementById('name-input'),
+  nameError: document.getElementById('name-error'),
+  nameSave: document.getElementById('name-save'),
+  nameCancel: document.getElementById('name-cancel'),
   offerDialog: document.getElementById('offer-dialog'),
   offerPeer: document.getElementById('offer-peer'),
   offerName: document.getElementById('offer-name'),
@@ -96,21 +110,47 @@ async function renderOnboardingQR() {
   els.qrWrap.hidden = !drawQR(els.qrCanvas, qrURL);
 }
 
-export function showSessionView(peer) {
+// initiator distinguishes the two waits: we are waiting for them to accept,
+// or they already did and the channel is coming up.
+export function showSessionView(peer, { initiator = false } = {}) {
   els.peersView.hidden = true;
   els.sessionView.hidden = false;
   els.sessionPeerIcon.replaceChildren(deviceIcon(peer.device));
   els.sessionPeerName.textContent = peer.name;
-  els.sessionPeerSub.textContent = 'Establishing secure channel…';
+  els.sessionPeerSub.textContent = initiator
+    ? `Waiting for ${peer.name} to accept…`
+    : 'Establishing secure channel…';
   els.sas.hidden = true;
   els.sasVerify.hidden = true;
   setComposerEnabled(false);
-  els.feed.replaceChildren();
+  // Waiting on the other person to accept can take the full request timeout,
+  // so the panel says what it is waiting for instead of sitting empty.
+  els.feed.replaceChildren(waitingNode(initiator
+    ? `Waiting for ${peer.name} to accept the connection…`
+    : 'Setting up the encrypted channel…'));
+}
+
+function waitingNode(text) {
+  const wrap = document.createElement('div');
+  wrap.className = 'feed-waiting';
+  const dots = document.createElement('div');
+  dots.className = 'waiting-dots';
+  dots.append(...[0, 1, 2].map(() => document.createElement('span')));
+  const label = document.createElement('p');
+  label.textContent = text;
+  wrap.append(dots, label);
+  return wrap;
 }
 
 export function showPeersView() {
   els.sessionView.hidden = true;
   els.peersView.hidden = false;
+}
+
+// Keeps the session header in sync when the connected peer renames itself
+// mid-session.
+export function setSessionPeerName(name) {
+  els.sessionPeerName.textContent = name;
 }
 
 // The composer stays locked until the user confirms the SAS matches on both
@@ -126,6 +166,7 @@ export function setComposerEnabled(on) {
 // they report a difference (the caller should end the session). `trusted`
 // skips the gate for devices already verified once (TOFU).
 export function markSessionOpen(sas, { trusted = false, onConfirm, onMismatch }) {
+  els.feed.querySelector('.feed-waiting')?.remove();
   els.sasCode.textContent = sas.slice(0, 3) + ' ' + sas.slice(3);
   els.sas.hidden = false;
   if (trusted) {
@@ -245,6 +286,103 @@ export function addFileItem(dir, meta, onCancel = null) {
 }
 
 // ---- dialog & toasts -------------------------------------------------------
+
+// How long an unanswered connection request stays on screen. Long enough to
+// walk over to the other device, short enough that a forgotten dialog stops
+// blocking the next request.
+const CONNECT_TIMEOUT_MS = 30_000;
+
+let dismissConnectRequest = null;
+
+// Asks whether to let `peer` connect. Resolves 'accept', 'decline' (the user
+// said no, or dismissed the dialog), 'timeout' (nobody answered) or whatever
+// outcome closeConnectRequest was given. `trusted` reflects a device whose
+// security code was verified in an earlier session.
+export function askConnectRequest(peer, { trusted = false, timeoutMs = CONNECT_TIMEOUT_MS } = {}) {
+  return new Promise((resolve) => {
+    els.connectIcon.replaceChildren(deviceIcon(peer.device));
+    els.connectName.textContent = peer.name;
+    els.connectLabel.textContent = peer.label;
+    els.connectTrust.textContent = trusted
+      ? 'You verified this device in an earlier session.'
+      : 'You have not verified this device before.';
+    els.connectTrust.classList.toggle('trusted', trusted);
+
+    let timer = 0;
+    const done = (outcome) => {
+      clearInterval(timer);
+      dismissConnectRequest = null;
+      els.connectAccept.onclick = els.connectDecline.onclick = null;
+      els.connectDialog.oncancel = null;
+      els.connectDialog.close();
+      resolve(outcome);
+    };
+    const tick = () => {
+      const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
+      els.connectCountdown.textContent = `Declines automatically in ${left}s`;
+      if (left <= 0) done('timeout');
+    };
+    const deadline = Date.now() + timeoutMs;
+
+    dismissConnectRequest = done;
+    els.connectAccept.onclick = () => done('accept');
+    els.connectDecline.onclick = () => done('decline');
+    els.connectDialog.oncancel = () => done('decline');
+    tick();
+    timer = setInterval(tick, 500);
+    els.connectDialog.showModal();
+    // Decline holds focus: a stray Enter must never accept a connection.
+    els.connectDecline.focus();
+  });
+}
+
+// Closes a pending request from the outside (the caller hung up or vanished).
+export function closeConnectRequest(outcome = 'decline') {
+  dismissConnectRequest?.(outcome);
+}
+
+// Opens the rename dialog seeded with `current`. submit(name) performs the
+// actual claim and resolves { ok } or { ok: false, error }; a rejected name
+// keeps the dialog open with the message under the field, since only the
+// server can tell whether a name is still free.
+export function openNameDialog(current, submit) {
+  els.nameInput.value = current;
+  els.nameError.hidden = true;
+  els.nameError.textContent = '';
+  setNameBusy(false);
+
+  const close = () => {
+    els.nameForm.onsubmit = els.nameCancel.onclick = els.nameDialog.oncancel = null;
+    els.nameDialog.close();
+  };
+  els.nameCancel.onclick = close;
+  els.nameDialog.oncancel = close;
+  els.nameForm.onsubmit = async (e) => {
+    e.preventDefault();
+    setNameBusy(true);
+    const { ok, error } = await submit(els.nameInput.value);
+    if (ok) {
+      close();
+      return;
+    }
+    setNameBusy(false);
+    els.nameError.textContent = error;
+    els.nameError.hidden = false;
+    els.nameInput.focus();
+    els.nameInput.select();
+  };
+
+  els.nameDialog.showModal();
+  els.nameInput.focus();
+  els.nameInput.select();
+}
+
+function setNameBusy(busy) {
+  els.nameInput.disabled = busy;
+  els.nameSave.disabled = busy;
+  els.nameCancel.disabled = busy;
+  els.nameSave.textContent = busy ? 'Saving…' : 'Save';
+}
 
 export function askFileOffer(peerName, meta, warning = '') {
   return new Promise((resolve) => {

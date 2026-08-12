@@ -46,6 +46,7 @@ func main() {
 	mux.Handle("/", noStore(http.FileServerFS(staticFS)))
 	mux.Handle("/events", api)
 	mux.Handle("/signal", api)
+	mux.Handle("/name", api)
 	mux.Handle("/healthz", api)
 	mux.HandleFunc("GET /addrs", addrsHandler(*addr))
 

@@ -338,3 +338,125 @@ func TestRelayCountAndBrowserLabels(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeName(t *testing.T) {
+	ok := map[string]string{
+		"  Office  Laptop ": "Office Laptop",
+		"Café Workstation":  "Café Workstation",
+		"a":                 "a",
+		"Tab\tSeparated":    "Tab Separated",
+	}
+	for in, want := range ok {
+		got, valid := normalizeName(in)
+		if !valid || got != want {
+			t.Errorf("normalizeName(%q) = %q, %v; want %q, true", in, got, valid, want)
+		}
+	}
+	bad := []string{
+		"",
+		"   ",
+		strings.Repeat("x", MaxNameRunes+1),
+		"Swift\u200bOtter", // zero-width space: a visual twin of another name
+		"Bell\x07",
+		"Right\u202eToLeft",
+		"\xff\xfe",
+	}
+	for _, in := range bad {
+		if got, valid := normalizeName(in); valid {
+			t.Errorf("normalizeName(%q) = %q, true; want invalid", in, got)
+		}
+	}
+}
+
+func TestRenameAnnouncesAndEnforcesUniqueness(t *testing.T) {
+	h := NewHub()
+	a := joinT(t, h, "ua-a")
+	tokenA := welcomeToken(t, drain(t, a, "welcome"))
+	b := joinT(t, h, "ua-b")
+	tokenB := welcomeToken(t, drain(t, b, "welcome"))
+	drain(t, a, "peer-joined")
+
+	info, err := h.Rename(tokenA, "  Office   Laptop  ")
+	if err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+	if info.Name != "Office Laptop" {
+		t.Fatalf("Name = %q, want %q (normalized)", info.Name, "Office Laptop")
+	}
+
+	var got struct{ ID, Name string }
+	if err := json.Unmarshal(drain(t, b, "peer-renamed").Data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != a.ID() || got.Name != "Office Laptop" {
+		t.Fatalf("peer-renamed = %+v, want a=%q", got, a.ID())
+	}
+	// The renamer learns the outcome from the call, not from an event.
+	select {
+	case ev := <-a.Events():
+		t.Fatalf("unexpected self event %q", ev.Type)
+	default:
+	}
+
+	// Case-insensitive collision from another peer.
+	if _, err := h.Rename(tokenB, "office laptop"); !errors.Is(err, ErrNameTaken) {
+		t.Fatalf("Rename to a taken name = %v, want ErrNameTaken", err)
+	}
+	// Re-asserting your own name is a no-op, not a conflict (clients replay
+	// their preferred name after every reconnect).
+	if _, err := h.Rename(tokenA, "Office Laptop"); err != nil {
+		t.Fatalf("idempotent rename: %v", err)
+	}
+	select {
+	case ev := <-b.Events():
+		t.Fatalf("no-op rename broadcast %q", ev.Type)
+	default:
+	}
+
+	if _, err := h.Rename(tokenA, " "); !errors.Is(err, ErrBadName) {
+		t.Fatalf("Rename to blank = %v, want ErrBadName", err)
+	}
+	if _, err := h.Rename("nope", "Whatever"); !errors.Is(err, ErrBadToken) {
+		t.Fatalf("Rename with bad token = %v, want ErrBadToken", err)
+	}
+}
+
+func TestJoinNamesAreUnique(t *testing.T) {
+	h := NewHub()
+	seen := make(map[string]bool)
+	var joined []*Peer
+	for i := 0; i < defaultMaxPeers; i++ {
+		p := joinT(t, h, "ua")
+		var w struct {
+			You PeerInfo `json:"you"`
+		}
+		if err := json.Unmarshal(drain(t, p, "welcome").Data, &w); err != nil {
+			t.Fatal(err)
+		}
+		if seen[strings.ToLower(w.You.Name)] {
+			t.Fatalf("duplicate name assigned on join: %q", w.You.Name)
+		}
+		seen[strings.ToLower(w.You.Name)] = true
+		joined = append(joined, p)
+		// Everyone hears the join; drain so no queue overflows and evicts a
+		// peer, which would free its name and mask a collision.
+		for _, q := range joined {
+			drainAll(q)
+		}
+	}
+	if h.Count() != defaultMaxPeers {
+		t.Fatalf("Count = %d, want %d (a peer was evicted)", h.Count(), defaultMaxPeers)
+	}
+}
+
+// drainAll empties a peer's pending events so the buffered channel never
+// overflows during bulk-join tests.
+func drainAll(p *Peer) {
+	for {
+		select {
+		case <-p.Events():
+		default:
+			return
+		}
+	}
+}

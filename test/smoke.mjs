@@ -101,7 +101,12 @@ try {
   const errors = [];
   for (const [name, page] of [['A', a], ['B', b]]) {
     page.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));
-    page.on('console', (m) => { if (m.type() === 'error') errors.push(`${name} console: ${m.text()}`); });
+    page.on('console', (m) => {
+      // A rejected name is an expected outcome the app renders itself, but
+      // the browser still logs the non-2xx fetch to the console.
+      if (m.location()?.url?.endsWith('/name')) return;
+      if (m.type() === 'error') errors.push(`${name} console: ${m.text()}`);
+    });
   }
 
   await a.goto(URL);
@@ -117,8 +122,43 @@ try {
   assert.strictEqual(peerSeenByA, nameB, 'A should see B by name');
   console.log('✓ discovery: A sees', peerSeenByA);
 
-  // A dials B; both sides must reach the open state with matching SAS.
+  // Renaming: the server owns uniqueness, so a second claim of the same name
+  // is refused with a message instead of producing two identical cards.
+  await a.click('#self-chip');
+  await a.fill('#name-input', '  Café  Workstation ');
+  await a.click('#name-save');
+  await a.waitForSelector('#name-dialog', { state: 'hidden' });
+  assert.strictEqual(await a.locator('#self-name').textContent(), 'Café Workstation',
+    'the server-normalized name must be shown back');
+  await b.waitForFunction(() => document.querySelector('.peer-name')?.textContent === 'Café Workstation');
+  console.log('✓ rename propagates to the other device');
+
+  await b.click('#self-chip');
+  await b.fill('#name-input', 'café workstation'); // same name, different case
+  await b.click('#name-save');
+  await b.waitForSelector('#name-error:not([hidden])');
+  assert.ok(await b.locator('#name-dialog').evaluate((d) => d.open),
+    'a rejected name must keep the dialog open');
+  assert.notStrictEqual(await b.locator('#self-name').textContent(), 'Café Workstation');
+  await b.click('#name-cancel');
+  console.log('✓ duplicate name rejected by the server');
+
+  // Incoming connections need consent: B declines, and no panel opens.
   await a.locator('.peer').first().click();
+  await b.waitForSelector('#connect-dialog[open]');
+  assert.strictEqual(await b.locator('#connect-name').textContent(), 'Café Workstation');
+  await b.click('#connect-decline');
+  await b.waitForSelector('#connect-dialog', { state: 'hidden' });
+  await a.waitForSelector('#peers-view:not([hidden])', { timeout: 10000 });
+  assert.ok(await b.locator('#session-view').isHidden(), 'declining must not open a session panel');
+  console.log('✓ connection request declined on both sides');
+
+  // A dials B again; B accepts and both sides reach the open state with
+  // matching SAS.
+  await a.locator('.peer').first().click();
+  await b.waitForSelector('#connect-dialog[open]');
+  assert.ok(await a.locator('#session-view').isVisible(), 'caller waits in the session view');
+  await b.click('#connect-accept');
   await a.waitForSelector('#sas:not([hidden])', { timeout: 15000 });
   await b.waitForSelector('#sas:not([hidden])', { timeout: 15000 });
   const sasA = await a.locator('#sas-code').textContent();
@@ -197,6 +237,10 @@ try {
   // TOFU: both sides confirmed the SAS earlier, so a second session with the
   // same device must auto-verify — composer unlocks without the gate.
   await a.locator('.peer').first().click();
+  await b.waitForSelector('#connect-dialog[open]');
+  assert.match(await b.locator('#connect-trust').textContent(), /verified this device/,
+    'the request must say the device was verified before');
+  await b.click('#connect-accept');
   await a.waitForSelector('#sas:not([hidden])', { timeout: 15000 });
   await a.waitForSelector('#text-input:not([disabled])', { timeout: 5000 });
   assert.ok(await a.locator('#sas-verify').isHidden(), 'trusted session must skip the SAS gate');

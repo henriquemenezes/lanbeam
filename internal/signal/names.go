@@ -5,7 +5,13 @@ import (
 	"encoding/binary"
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
+
+// MaxNameRunes bounds a display name: roomy enough for "Studio Workstation",
+// short enough to fit a peer card without truncation.
+const MaxNameRunes = 24
 
 var adjectives = []string{
 	"Amber", "Azure", "Bold", "Brave", "Bright", "Calm", "Clever", "Coral",
@@ -38,6 +44,28 @@ func randomName() string {
 	a := binary.LittleEndian.Uint32(b[0:4]) % uint32(len(adjectives))
 	n := binary.LittleEndian.Uint32(b[4:8]) % uint32(len(animals))
 	return fmt.Sprintf("%s %s", adjectives[a], animals[n])
+}
+
+// normalizeName cleans a user-supplied display name: outer whitespace is
+// trimmed and internal runs collapse to single spaces. Control and format
+// characters are rejected rather than stripped — zero-width and bidi marks
+// would let one device render as a visual twin of another and slip past the
+// uniqueness check. Reports false when nothing usable is left, the name is
+// too long, or it is not valid UTF-8.
+func normalizeName(name string) (string, bool) {
+	if !utf8.ValidString(name) {
+		return "", false
+	}
+	clean := strings.Join(strings.Fields(name), " ")
+	if clean == "" || utf8.RuneCountInString(clean) > MaxNameRunes {
+		return "", false
+	}
+	for _, r := range clean {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf) {
+			return "", false
+		}
+	}
+	return clean, true
 }
 
 // deviceKind roughly classifies a User-Agent for peer icons.

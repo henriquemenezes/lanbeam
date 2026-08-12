@@ -32,7 +32,15 @@ share text or files.
 
 - **Discovery** — every browser that opens the page connects to the local
   relay over Server-Sent Events and instantly sees the other connected
-  devices, Snapdrop-style. Devices get friendly names like *Swift Otter*.
+  devices, Snapdrop-style. Devices get friendly names like *Swift Otter*,
+  and you can rename yours by tapping the chip at the bottom: the relay
+  keeps names unique across the network, so a name someone else already
+  holds is refused instead of producing two identical cards. Your choice is
+  remembered locally and re-claimed on the next visit.
+- **Consent to connect** — an incoming connection opens nothing on its own.
+  The other device is announced in a dialog (with whether you verified it
+  before) and the sharing panel appears only if you accept; declining, or
+  ignoring it for 30 s, tells the caller why nothing happened.
 - **Transport** — content moves directly between the two browsers over a
   WebRTC data channel. No STUN or TURN servers are configured: on a LAN,
   host candidates are enough, so nothing leaves your network.
@@ -68,6 +76,8 @@ share text or files.
 | `-v` | *(off)* | Structured logs (join/leave/resume/relay) on stderr. |
 
 `GET /healthz` returns `{peers, relays, uptimeSeconds}` for monitoring.
+`POST /name` (`{token, name}`) claims a display name and answers `409` with a
+message when another device already holds it.
 
 ## Requirements & notes
 

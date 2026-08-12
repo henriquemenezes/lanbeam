@@ -9,7 +9,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 )
@@ -99,6 +101,8 @@ var (
 	ErrTooLarge     = errors.New("payload too large")
 	ErrTooManyPeers = errors.New("too many peers")
 	ErrRateLimited  = errors.New("rate limited")
+	ErrBadName      = errors.New("invalid name")
+	ErrNameTaken    = errors.New("name already in use")
 )
 
 func randomHex(n int) string {
@@ -150,7 +154,7 @@ func (h *Hub) Join(userAgent, resumeKey string) (*Peer, error) {
 	p := &peer{
 		info: PeerInfo{
 			ID:     randomHex(8),
-			Name:   randomName(),
+			Name:   h.freshNameLocked(),
 			Device: deviceKind(userAgent),
 			Label:  browserLabel(userAgent),
 		},
@@ -174,6 +178,78 @@ func (h *Hub) Join(userAgent, resumeKey string) (*Peer, error) {
 	}
 	h.log("peer joined", "id", p.info.ID, "name", p.info.Name, "peers", len(h.peers))
 	return handle, nil
+}
+
+// Rename changes the display name of the peer identified by token and
+// announces it to everyone else. Names are unique network-wide (case
+// insensitively) so a peer card always identifies one device unambiguously —
+// that is the whole point of letting people name their devices. Re-asserting
+// the name one already holds succeeds, which keeps the client's "restore my
+// preferred name" call idempotent across reconnects. Returns ErrBadName for
+// an unusable name and ErrNameTaken when another peer holds it.
+func (h *Hub) Rename(token, name string) (PeerInfo, error) {
+	clean, ok := normalizeName(name)
+	if !ok {
+		return PeerInfo{}, ErrBadName
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	p, ok := h.byToken[token]
+	if !ok {
+		return PeerInfo{}, ErrBadToken
+	}
+	if !h.allowActionLocked(p) {
+		return PeerInfo{}, ErrRateLimited
+	}
+	if !h.nameFreeLocked(clean, p) {
+		return PeerInfo{}, ErrNameTaken
+	}
+	if p.info.Name == clean {
+		return p.info, nil // no-op; don't spam the network with an event
+	}
+	h.log("peer renamed", "id", p.info.ID, "from", p.info.Name, "to", clean)
+	p.info.Name = clean
+	renamed := Event{Type: "peer-renamed", Data: mustJSON(map[string]string{
+		"id": p.info.ID, "name": clean,
+	})}
+	for _, o := range h.peers {
+		if o != p {
+			h.send(o, renamed)
+		}
+	}
+	return p.info, nil
+}
+
+// nameFreeLocked reports whether name is available, ignoring the peer that
+// already holds it (so a rename that only changes case is allowed). Matching
+// is case insensitive: "office laptop" and "Office Laptop" are the same
+// device to a human reading the radar. Caller must hold h.mu.
+func (h *Hub) nameFreeLocked(name string, except *peer) bool {
+	for _, p := range h.peers {
+		if p != except && strings.EqualFold(p.info.Name, name) {
+			return false
+		}
+	}
+	return true
+}
+
+// freshNameLocked draws a random name that no connected peer is using. The
+// pool is far larger than MaxPeers, so the retry loop practically always
+// succeeds on the first draw; the numbered fallback only exists so a full
+// hub can never spin forever. Caller must hold h.mu.
+func (h *Hub) freshNameLocked() string {
+	name := randomName()
+	for i := 0; i < 8 && !h.nameFreeLocked(name, nil); i++ {
+		name = randomName()
+	}
+	if h.nameFreeLocked(name, nil) {
+		return name
+	}
+	for i := 2; ; i++ {
+		if numbered := fmt.Sprintf("%s %d", name, i); h.nameFreeLocked(numbered, nil) {
+			return numbered
+		}
+	}
 }
 
 // attachLocked binds a peer to a new SSE attachment: cancels any pending
@@ -259,7 +335,7 @@ func (h *Hub) Relay(token, toID string, payload json.RawMessage) error {
 	if !ok {
 		return ErrBadToken
 	}
-	if !h.allowRelayLocked(from) {
+	if !h.allowActionLocked(from) {
 		return ErrRateLimited
 	}
 	to, ok := h.peers[toID]
@@ -274,10 +350,10 @@ func (h *Hub) Relay(token, toID string, payload json.RawMessage) error {
 	return nil
 }
 
-// allowRelayLocked refills the sender's token bucket from wall time and
-// consumes one token; no goroutines, deterministic under test. Caller must
-// hold h.mu.
-func (h *Hub) allowRelayLocked(p *peer) bool {
+// allowActionLocked refills the peer's token bucket from wall time and
+// consumes one token; no goroutines, deterministic under test. Shared by
+// every peer-initiated write (relay, rename). Caller must hold h.mu.
+func (h *Hub) allowActionLocked(p *peer) bool {
 	now := time.Now()
 	p.relayAllowance = min(h.RelayBurst, p.relayAllowance+now.Sub(p.relayLast).Seconds()*h.RelayRate)
 	p.relayLast = now

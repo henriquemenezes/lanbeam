@@ -48,6 +48,9 @@ export class Signaling extends EventTarget {
     this.#source.addEventListener('peer-left', (e) => {
       this.#emit('peer-left', JSON.parse(e.data));
     });
+    this.#source.addEventListener('peer-renamed', (e) => {
+      this.#emit('peer-renamed', JSON.parse(e.data));
+    });
     this.#source.addEventListener('signal', (e) => {
       this.#emit('signal', JSON.parse(e.data));
     });
@@ -63,6 +66,30 @@ export class Signaling extends EventTarget {
       body: JSON.stringify({ token: this.#token, to: toId, data }),
     });
     return res.ok;
+  }
+
+  // Claims a display name. The server owns uniqueness across the network, so
+  // this can fail for reasons no local check can predict; the rejection
+  // message it returns is written for the person who typed the name.
+  // Resolves { ok: true, name } (the server-normalized form) or
+  // { ok: false, error }.
+  async rename(name) {
+    let res;
+    try {
+      res = await fetch('/name', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: this.#token, name }),
+      });
+    } catch {
+      return { ok: false, error: 'Could not reach the relay — check the connection.' };
+    }
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { ok: false, error: payload.error ?? 'Could not change the name.' };
+    }
+    this.self = { ...this.self, name: payload.name };
+    return { ok: true, name: payload.name };
   }
 
   #emit(type, detail) {

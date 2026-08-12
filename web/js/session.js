@@ -22,8 +22,18 @@ const FRAME_CHUNK = 0x02;
 // external server is ever contacted.
 const RTC_CONFIG = { iceServers: [] };
 
+// Wording for the peer's refusal, so the caller learns why nothing opened.
+function declineText(name, reason) {
+  switch (reason) {
+    case 'busy': return `${name} is connected to another device`;
+    case 'timeout': return `${name} did not answer`;
+    default: return `${name} declined the connection`;
+  }
+}
+
 export class Session extends EventTarget {
   peer;                   // PeerInfo of the remote side
+  initiator;              // true when we dialed (we own the offer)
   sas = null;             // 6-digit verification code, set once keys derive
   peerFingerprint = null; // hex fingerprint of the peer's long-term identity (TOFU)
   state = 'connecting';   // connecting | open | closed
@@ -35,16 +45,21 @@ export class Session extends EventTarget {
   #myPub = null;
   #identity = null;
   #aesKey = null;
-  #initiator;
   #recvQueue = Promise.resolve(); // serializes async decrypt per message order
   #incoming = null;   // { meta, chunks: [], received, started, writer }
   #outgoing = null;   // { file, meta, gate, cancelled }
+  // Remote candidates that arrive (via a concurrent, unawaited handleSignal
+  // call — see main.js) before setRemoteDescription has actually run: adding
+  // them immediately would reject since the peer connection has no remote
+  // description yet. Queued here and flushed right after it's set, same as
+  // any other trickle-ICE implementation guards this race.
+  #pendingCandidates = [];
 
   constructor(signaling, peerInfo, initiator) {
     super();
     this.#signaling = signaling;
     this.peer = peerInfo;
-    this.#initiator = initiator;
+    this.initiator = initiator;
     this.#pc = new RTCPeerConnection(RTC_CONFIG);
 
     this.#pc.onicecandidate = (e) => {
@@ -68,7 +83,7 @@ export class Session extends EventTarget {
     this.#keyPair = await generateKeyPair();
     this.#myPub = await exportPublicKey(this.#keyPair);
     this.#identity = await deviceIdentity(); // null when storage is unavailable
-    if (this.#initiator) {
+    if (this.initiator) {
       const offer = await this.#pc.createOffer();
       await this.#pc.setLocalDescription(offer);
       await this.#send({ kind: 'offer', sdp: this.#pc.localDescription.sdp, pub: this.#myPub, ...(await this.#identityFields()) });
@@ -92,6 +107,7 @@ export class Session extends EventTarget {
         case 'offer': {
           await this.#deriveKey(data);
           await this.#pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
+          await this.#flushPendingCandidates();
           const answer = await this.#pc.createAnswer();
           await this.#pc.setLocalDescription(answer);
           await this.#send({ kind: 'answer', sdp: this.#pc.localDescription.sdp, pub: this.#myPub, ...(await this.#identityFields()) });
@@ -100,9 +116,25 @@ export class Session extends EventTarget {
         case 'answer':
           await this.#deriveKey(data);
           await this.#pc.setRemoteDescription({ type: 'answer', sdp: data.sdp });
+          await this.#flushPendingCandidates();
           break;
         case 'ice':
-          await this.#pc.addIceCandidate(data.cand).catch(() => {});
+          // handleSignal calls race each other (main.js fires them without
+          // awaiting): a candidate can arrive while an 'offer'/'answer' call
+          // is still mid-flight (crypto derivation is async and, on some
+          // browsers — notably iOS WebKit — measurably slow). Adding it
+          // straight away would silently fail with no remote description
+          // set yet, permanently losing the candidate. Queue until one is.
+          if (this.#pc.remoteDescription) {
+            await this.#pc.addIceCandidate(data.cand).catch(() => {});
+          } else {
+            this.#pendingCandidates.push(data.cand);
+          }
+          break;
+        case 'decline':
+          // The other side was asked to accept this connection and said no
+          // (or never answered). Nothing was ever established.
+          this.close(declineText(this.peer.name, data.reason), { notifyPeer: false });
           break;
         case 'bye':
           this.close('Peer left the session');
@@ -181,12 +213,25 @@ export class Session extends EventTarget {
     out.gate.reject(new Error('cancelled')); // no-op if already accepted
   }
 
-  close(reason = 'Session closed') {
+  // Hands over the signals this session buffered but never applied, so a
+  // replacement session for the same peer (the glare tie-break in main.js
+  // drops one of two crossing offers) resumes where this one left off
+  // instead of losing candidates that already arrived.
+  takePendingSignals() {
+    const queued = this.#pendingCandidates.map((cand) => ({ kind: 'ice', cand }));
+    this.#pendingCandidates = [];
+    return queued;
+  }
+
+  // notifyPeer: false leaves the remote side untouched — used when this
+  // session is being replaced by another one with the same peer, where a
+  // 'bye' would tear down the very connection that replaces it.
+  close(reason = 'Session closed', { notifyPeer = true } = {}) {
     if (this.state === 'closed') return;
     this.state = 'closed';
     if (this.#outgoing) this.#outgoing.gate.reject(new Error(reason));
     this.#abortIncoming();
-    this.#signaling.send(this.peer.id, { kind: 'bye' }).catch(() => {});
+    if (notifyPeer) this.#signaling.send(this.peer.id, { kind: 'bye' }).catch(() => {});
     try { this.#channel?.close(); } catch { /* already closed */ }
     try { this.#pc.close(); } catch { /* already closed */ }
     this.#emit('closed', { reason });
@@ -206,6 +251,14 @@ export class Session extends EventTarget {
     this.#aesKey = key;
     this.sas = sas;
     this.#maybeOpen();
+  }
+
+  async #flushPendingCandidates() {
+    const queued = this.#pendingCandidates;
+    this.#pendingCandidates = [];
+    for (const cand of queued) {
+      await this.#pc.addIceCandidate(cand).catch(() => {});
+    }
   }
 
   #attachChannel(channel) {

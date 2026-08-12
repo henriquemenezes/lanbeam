@@ -18,11 +18,20 @@ type Options struct {
 
 // Handler exposes the signaling API with default options:
 //
-//	GET  /events   — SSE stream: welcome, peer-joined, peer-left, signal
+//	GET  /events   — SSE stream: welcome, peer-joined, peer-left, peer-renamed, signal
 //	POST /signal   — {token, to, data} relayed opaquely to the target peer
+//	POST /name     — {token, name} claims a network-unique display name
 //	GET  /healthz  — JSON liveness: peer count, relay count, uptime
 func Handler(hub *Hub) http.Handler {
 	return HandlerWithOptions(hub, Options{})
+}
+
+// writeJSONError sends a machine-readable status plus a message meant to be
+// shown to the person who triggered the request.
+func writeJSONError(w http.ResponseWriter, code int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
 func HandlerWithOptions(hub *Hub, opts Options) http.Handler {
@@ -134,6 +143,38 @@ func HandlerWithOptions(hub *Hub, opts Options) http.Handler {
 			http.Error(w, "relay failed", http.StatusInternalServerError)
 		default:
 			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+
+	// Rename. The failure reasons are user-facing (they land in the rename
+	// dialog next to the input), so they are returned as JSON prose rather
+	// than a bare status line.
+	mux.HandleFunc("POST /name", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Token string `json:"token"`
+			Name  string `json:"name"`
+		}
+		body := http.MaxBytesReader(w, r.Body, 1024)
+		if err := json.NewDecoder(body).Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "Malformed request.")
+			return
+		}
+		info, err := hub.Rename(req.Token, req.Name)
+		switch {
+		case errors.Is(err, ErrBadToken):
+			writeJSONError(w, http.StatusUnauthorized, "Session expired — reload the page.")
+		case errors.Is(err, ErrBadName):
+			writeJSONError(w, http.StatusBadRequest,
+				fmt.Sprintf("Use 1–%d characters, without control characters.", MaxNameRunes))
+		case errors.Is(err, ErrNameTaken):
+			writeJSONError(w, http.StatusConflict, "Another device on this network already uses that name.")
+		case errors.Is(err, ErrRateLimited):
+			writeJSONError(w, http.StatusTooManyRequests, "Too many changes — wait a moment.")
+		case err != nil:
+			writeJSONError(w, http.StatusInternalServerError, "Could not change the name.")
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]string{"name": info.Name})
 		}
 	})
 
