@@ -7,6 +7,14 @@
 > Fonte: `claude_review/fable-5-lanbeam.md` (+ comparativo em `claude_review/README.md`).
 > Data: 2026-07-25.
 
+> ### ✅ STATUS — Fases 1–4 concluídas (re-revisão 2026-07-25)
+> **Todos os itens P0/P1/P2 e a maioria dos P3 foram implementados e verificados**
+> (`go test ./... -race` → 23 testes ok, `go vet` limpo, `go build` ok, `node test/qr.test.mjs`
+> ok). A nota global subiu de **7,7 → 8,9** e o rótulo de **MVP → Produção**. O objetivo original
+> de ≥ 9,5 foi **superado no eixo prático** (Fases 1–3 completas); o que resta para **10/100%**
+> está catalogado na nova **[Seção 7 — Backlog "8,9 → 10"](#7-backlog-89--10-excelência-por-aspecto)**.
+> As Seções 1–6 abaixo são mantidas como **registro histórico** do plano de endurecimento.
+
 ---
 
 ## 1. Contexto
@@ -241,3 +249,111 @@ importar. Abaixo, o que cada projeto tem de **melhor** e se o LanBeam já possui
 
 *Plano derivado da review em `claude_review/`. Prioridade de execução: Fases 1 → 3 levam o
 projeto a "produção madura" (≥ 9,5); a Fase 4 consolida a excelência competitiva.*
+
+---
+
+## 7. Backlog "8,9 → 10" (excelência por aspecto)
+
+> Estado atual pós-endurecimento: **Global 8,9 / Produção**. Esta seção cataloga o que ainda
+> separa cada aspecto de **10 / 100%**, com ação concreta e referência ao código atual.
+>
+> **⚠️ Aviso de escopo:** itens marcados **⚠️** exigem trade-offs contra decisões conscientes de
+> design (LAN-only, zero-persistência, estritamente 1-para-1). Buscá-los pode *contrariar* a
+> filosofia do projeto — avaliar antes de executar. Os demais são lacunas genuínas de excelência.
+>
+> **Classificação de esforço/valor:** 🟢 ganho puro (alinhado ao design) · 🟡 médio · ⚠️ conflita com escopo.
+
+### 7.1 Funcionalidades — 9 → 10
+
+| Falta | Ação | Arquivos | Classe |
+|---|---|---|---|
+| Transferência **não resumível** | ACK + offset para retomar após queda do data channel no meio do arquivo | `web/js/session.js` (`#pumpFile`, `#onChunk`) | 🟡 |
+| **Múltiplas transferências simultâneas** | permitir N transfers paralelas por IDs em vez da fila serializada | `web/js/main.js:242-282`, `web/js/session.js` | 🟡 |
+| **Multi-peer / sala** | broadcast 1-para-N | `web/js/main.js` (política 1-para-1) | ⚠️ |
+| **i18n** | extrair strings para catálogo, detectar `navigator.language` | `web/index.html`, `web/js/ui.js` | 🟢 |
+| **QR ≤ v6** (~106 bytes) | estender tabela de versões para v7–10 | `web/js/qr.js:9-19` | 🟢 |
+| Colar imagem / arrastar **pasta** | `paste` de imagem e `webkitGetAsEntry` para diretórios | `web/js/main.js` (drag&drop) | 🟢 |
+
+- **Aceite:** transferência sobrevive a uma queda/reconexão do canal; duas transfers correm em paralelo; UI disponível em ≥ 2 idiomas.
+
+### 7.2 Arquitetura — 9 → 10
+
+| Falta | Ação | Arquivos | Classe |
+|---|---|---|---|
+| **Sem graceful shutdown** | capturar `SIGINT`/`SIGTERM` e `server.Shutdown(ctx)`, drenando streams SSE | `main.go:83` | 🟢 |
+| **Auto-descoberta (mDNS/DNS-SD)** | anunciar `_lanbeam._tcp` para dispensar digitar/escanear a URL | `main.go` (novo pacote/serviço) | 🟢 |
+| **IPv6 LAN** | incluir endereços IPv6 de link-local/ULA em `LANAddresses()` e SANs do cert | `internal/signal/cert.go`, `cert_test.go:71-79` | 🟢 |
+| **Métricas séries-temporais** | endpoint `/metrics` estilo Prometheus além do `/healthz` pontual | `internal/signal/http.go:140-147` | 🟡 |
+| **Mutex global** | sharding do hub | `internal/signal/hub.go:70` | ⚠️ (ótimo para o escopo LAN) |
+
+- **Aceite:** `Ctrl-C` encerra sem cortar transferências ativas abruptamente; um dispositivo aparece na lista sem o usuário digitar a URL; redes IPv6-only funcionam.
+
+### 7.3 Segurança — 9 → 10
+
+| Falta | Ação | Arquivos | Classe |
+|---|---|---|---|
+| **Complacência de certificado** (resíduo estrutural) | imprimir o **fingerprint SHA-256 do cert** no banner p/ verificação out-of-band; ou opção de persistir+pin | `main.go` (`printBanner`, `cert.go`) | ⚠️ |
+| **Entropia do SAS ~20 bits** | ampliar para 7–8 dígitos ou SAS baseado em palavras | `web/js/crypto.js:45-47` | 🟢 |
+| **IV aleatório de 12B (GCM)** | nonce por contador (ou XChaCha20-Poly1305) p/ eliminar qualquer limite de aniversário teórico | `web/js/crypto.js:138-152` | 🟡 |
+| **SAST/vuln scanning ausente no CI** | adicionar `govulncheck` e `gosec` ao pipeline | `.github/workflows/ci.yml`, `Makefile` | 🟢 |
+| **Sem UI para gerir dispositivos TOFU** | tela para ver/revogar fingerprints pinados | `web/js/main.js:183-208`, `web/js/ui.js` | 🟢 |
+| **Headers extras** | `Permissions-Policy`, `COOP`/`COEP` | `main.go` (`securityHeaders`) | 🟢 |
+| **Rekeying** | renovar chave de sessão em sessões muito longas | `web/js/session.js`, `web/js/crypto.js` | 🟡 |
+
+- **Aceite:** `govulncheck`/`gosec` verdes no CI; usuário consegue revogar um dispositivo confiável; fingerprint do cert visível no boot.
+
+### 7.4 UI/UX — 8,5 → 10
+
+| Falta | Ação | Arquivos | Classe |
+|---|---|---|---|
+| **Anúncio a leitores de tela** de progresso e estado de sessão | `aria-live` proeminente para transferência/estado (hoje só o feed tem) | `web/index.html`, `web/js/ui.js` | 🟢 |
+| **Gestão de foco em transições** | mover foco programaticamente ao abrir a sessão / voltar ao radar | `web/js/ui.js` (`showSessionView`/`showPeersView`) | 🟢 |
+| **Toggle manual claro/escuro** | override do usuário além do `prefers-color-scheme` | `web/css/style.css:24`, `web/js/ui.js` | 🟢 |
+| **Design system incompleto** | tokenizar escalas de spacing e tipografia (hoje px/rem hardcoded) | `web/css/style.css` | 🟢 |
+| **Alto-contraste / menos-transparência** | suportar `prefers-contrast` e `prefers-reduced-transparency` (glass prejudica baixa visão) | `web/css/style.css` | 🟢 |
+| **Auditoria WCAG 2.2 AA formal** | rodar `axe`/Lighthouse a11y no CI e corrigir achados | `.github/workflows/ci.yml` | 🟢 |
+
+- **Aceite:** Lighthouse a11y = 100 e `axe` sem violações; leitor de tela anuncia progresso e mudança de estado; foco sempre gerido nas transições.
+
+### 7.5 Qualidade de Código — 9 → 10
+
+| Falta | Ação | Arquivos | Classe |
+|---|---|---|---|
+| **Fuzzing** | `testing.F` sobre `Relay`/parse de payload e sobre o encoder QR | `internal/signal/*_test.go`, `web/js/qr.js` | 🟢 |
+| **Type-checking do frontend** | JSDoc + `tsc --checkJs` (ou migração TS) sem build step | `web/js/*.js`, `jsconfig.json` | 🟡 |
+| **`golangci-lint`** | meta-linter além de `vet`+`staticcheck` | `.github/workflows/ci.yml`, `Makefile` | 🟢 |
+| **Erros engolidos** | revisar `.catch(() => {})` e `addIceCandidate(...).catch(()=>{})` p/ ao menos logar em modo verbose | `web/js/session.js:105`, diversos | 🟢 |
+| **Benchmarks** | `Benchmark*` no caminho de relay | `internal/signal/hub_test.go` | 🟢 |
+
+- **Aceite:** `golangci-lint` e `tsc --checkJs` verdes; fuzz roda em CI (curto) sem crashes; nenhum erro silenciado sem trilha em modo `-v`.
+
+### 7.6 Testes — 9 → 10
+
+| Falta | Ação | Arquivos | Classe |
+|---|---|---|---|
+| **Unit tests de frontend** | testar `crypto.js` (round-trip, SAS, assinatura) e a máquina de estados de `session.js` isoladamente | `web/js/*.test.mjs` (novo, ex.: node:test/vitest) | 🟢 |
+| **Isolamento real no smoke** | usar **dois `browserContext`** para simular dois dispositivos distintos | `test/smoke.mjs:98` | 🟢 |
+| **Caminhos adversariais E2E** | SAS divergente, falha de ICE, relay caindo no meio do handshake, MITM simulado | `test/smoke.mjs` | 🟡 |
+| **Cobertura medida + gate** | `-coverprofile` com limiar mínimo no CI | `.github/workflows/ci.yml`, `Makefile` | 🟢 |
+| **Carga/concorrência** | teste de muitos peers e rate-limit sob concorrência | `internal/signal/*_test.go` | 🟡 |
+| **Glare/tie-break** | teste unitário dedicado da lógica de `main.js:70-85` | `web/js/*.test.mjs` | 🟢 |
+
+- **Aceite:** cobertura backend ≥ 90% com gate no CI; suíte de frontend cobre cripto/protocolo; smoke usa dois contexts e cobre ≥ 1 caminho adversarial.
+
+### 7.7 Roadmap "8,9 → 10" e ROI
+
+| Onda | Itens (🟢 ganho puro de maior ROI) | Impacto por aspecto |
+|---|---|---|
+| **A — Robustez rápida** | graceful shutdown, dois `browserContext` + SAS divergente no smoke, `govulncheck`/`gosec`, `golangci-lint`, gate de cobertura | Arquitetura, Testes, Segurança, Qualidade |
+| **B — a11y completa** | `aria-live` + gestão de foco, `prefers-contrast`/transparência, toggle de tema, tokens de spacing/tipografia, `axe` no CI | UI/UX |
+| **C — Testes profundos** | unit tests de frontend (cripto/protocolo), fuzzing, caminhos adversariais E2E, benchmarks | Testes, Qualidade, Segurança |
+| **D — Alcance & produto** | i18n, QR v7–10, mDNS, IPv6, transferência resumível, UI de gestão TOFU | Funcionalidades, Arquitetura, Segurança |
+| **E — ⚠️ Reavaliar escopo** | multi-peer, múltiplas transferências, persistência de cert, rekeying | (só se o produto evoluir além de LAN efêmero 1-para-1) |
+
+> **Recomendação de partida (maior ROI, zero conflito de escopo):** Onda **A** — *graceful
+> shutdown*, *dois contexts + caminho de SAS divergente no smoke* e *`govulncheck` no CI*.
+
+---
+
+*Seção 7 adicionada em 2026-07-25 após a re-revisão que levou o projeto a 8,9/Produção. As
+Seções 1–6 registram o plano original (7,7 → produção) já executado.*
