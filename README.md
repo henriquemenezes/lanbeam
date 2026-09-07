@@ -28,6 +28,28 @@ same network, accept the one-time certificate warning (the cert is
 self-signed, generated fresh in RAM each run), tap the other device, and
 share text or files.
 
+## Proxmox VE — run as a container
+
+The `ct/` directory contains a community-scripts-compatible installer that
+spins up LanBeam inside a lightweight LXC container on any Proxmox VE host.
+
+**Container defaults:** Debian 13, 1 vCPU, 512 MB RAM, 4 GB disk, unprivileged.
+
+**Install:**
+```sh
+bash <(curl -fsSL https://raw.githubusercontent.com/GITHUB_REPO/main/ct/lanbeam.sh)
+```
+
+LanBeam will be available at `https://<CT-IP>:8443` once the container starts.
+
+**Update** (re-run the same command inside the CT — it detects an existing
+install and does a `git pull` + rebuild instead of a fresh install):
+```sh
+bash <(curl -fsSL https://raw.githubusercontent.com/GITHUB_REPO/main/ct/lanbeam.sh)
+```
+
+Replace `GITHUB_REPO` with the actual repository path before use.
+
 ## How it works
 
 - **Discovery** — every browser that opens the page connects to the local

@@ -1,0 +1,6 @@
+# Release artifacts built by `make proxmox` — regenerated from any checkout,
+# and versioned by `git describe`, so they never belong in the history.
+/dist/
+
+# Local dev binary from `go build -o lanbeam .`
+/lanbeam
