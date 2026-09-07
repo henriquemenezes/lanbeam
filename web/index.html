@@ -29,11 +29,15 @@
   <main>
     <!-- Discovery / radar view -->
     <section id="peers-view" class="view">
-      <div class="radar" aria-hidden="true">
-        <div class="radar-ring r1"></div>
-        <div class="radar-ring r2"></div>
-        <div class="radar-ring r3"></div>
-        <div class="radar-pulse"></div>
+      <div class="radar" id="radar" data-signal="idle" aria-hidden="true">
+        <div class="radar-core"></div>
+        <div class="radar-wave"></div>
+        <div class="radar-wave"></div>
+        <div class="radar-wave"></div>
+        <div class="radar-wave"></div>
+        <div class="radar-wave"></div>
+        <div class="radar-wave"></div>
+        <div class="radar-burst" id="radar-burst"></div>
       </div>
 
       <div id="peer-grid" class="peer-grid" role="list" aria-label="Nearby devices"></div>

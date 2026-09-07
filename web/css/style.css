@@ -19,6 +19,11 @@
   --overlay-bg: rgba(10, 14, 26, 0.8);
   --radius: 16px;
   --shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
+  /* Radar signal: rgb triplets + a per-theme legibility multiplier, so the
+     propagating waves keep the same presence on a dark and a light ground. */
+  --radar-rgb: 99, 102, 241;
+  --radar-rgb-2: 34, 211, 238;
+  --radar-ink: 0.62;
 }
 
 @media (prefers-color-scheme: light) {
@@ -38,6 +43,9 @@
     --toast-bg: rgba(255, 255, 255, 0.95);
     --overlay-bg: rgba(238, 241, 247, 0.85);
     --shadow: 0 8px 32px rgba(15, 23, 42, 0.14);
+    --radar-rgb: 79, 70, 229;
+    --radar-rgb-2: 14, 116, 144;
+    --radar-ink: 0.5;
   }
 }
 
@@ -156,7 +164,22 @@ main {
 
 /* ---- radar / discovery ---- */
 
+/* A signal propagating outward: six rings share one cycle, each offset by a
+   sixth of it (negative delays, so the field is already full on load). A ring
+   travels outward at a *constant* speed — every animation here is `linear`,
+   so nothing accelerates or eases — and the only thing that changes as it
+   widens is its transparency: brightest the moment it leaves the centre,
+   gone by the time it clears the screen.
+   `data-signal` on .radar is the one knob the app turns — once a peer is on
+   the network the same waves run faster, brighter and thicker, so the page
+   reads as "signal found" without any copy changing. */
 .radar {
+  --wave-period: 12s;
+  --wave-gain: 0.8;
+  --wave-spread: 6;
+  --wave-stroke: 1px;
+  --wave-peak: calc(var(--radar-ink) * var(--wave-gain));
+
   position: absolute;
   inset: 0;
   display: grid;
@@ -165,28 +188,78 @@ main {
   pointer-events: none;
 }
 
-.radar-ring {
-  position: absolute;
-  border: 1px solid rgba(99, 102, 241, 0.14);
-  border-radius: 50%;
+.radar[data-signal="strong"] {
+  --wave-period: 6s;
+  --wave-gain: 1.35;
+  --wave-stroke: 2px;
+  --wave-glow: 0 0 2.4vmin rgba(var(--radar-rgb-2), 0.22);
 }
 
-.radar-ring.r1 { width: 32vmin; height: 32vmin; }
-.radar-ring.r2 { width: 58vmin; height: 58vmin; }
-.radar-ring.r3 { width: 84vmin; height: 84vmin; }
-
-.radar-pulse {
+.radar-wave {
   position: absolute;
-  width: 20vmin;
-  height: 20vmin;
+  width: 18vmin;
+  height: 18vmin;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(99, 102, 241, 0.25), transparent 70%);
-  animation: pulse 3s ease-out infinite;
+  border: var(--wave-stroke) solid rgba(var(--radar-rgb), 0.85);
+  box-shadow: var(--wave-glow, none);
+  opacity: 0;
+  will-change: transform, opacity;
+  animation: signal-wave var(--wave-period) linear infinite;
+  transition: border-width 0.6s linear, box-shadow 0.6s linear;
 }
 
-@keyframes pulse {
-  0% { transform: scale(0.5); opacity: 0.9; }
-  100% { transform: scale(4.2); opacity: 0; }
+/* Alternating hue gives the expanding field depth instead of six clones. */
+.radar-wave:nth-child(odd) { border-color: rgba(var(--radar-rgb-2), 0.7); }
+
+/* Child 1 is the core, so the waves are children 2..7. */
+.radar-wave:nth-child(2) { animation-delay: calc(var(--wave-period) * -0); }
+.radar-wave:nth-child(3) { animation-delay: calc(var(--wave-period) / -6); }
+.radar-wave:nth-child(4) { animation-delay: calc(var(--wave-period) / -3); }
+.radar-wave:nth-child(5) { animation-delay: calc(var(--wave-period) / -2); }
+.radar-wave:nth-child(6) { animation-delay: calc(var(--wave-period) / -1.5); }
+.radar-wave:nth-child(7) { animation-delay: calc(var(--wave-period) / -1.2); }
+
+/* transform is declared only at 0% and 100%, so it interpolates straight
+   across the whole cycle: one uninterrupted, constant-speed expansion. The
+   3% keyframe fades the ring in over a fraction of a second at its smallest,
+   after which opacity only ever falls. */
+@keyframes signal-wave {
+  0% { transform: scale(0.2); opacity: 0; }
+  3% { opacity: var(--wave-peak); }
+  100% { transform: scale(var(--wave-spread)); opacity: 0; }
+}
+
+/* The emitter the waves leave from: a still glow, no pulse of its own. */
+.radar-core {
+  position: absolute;
+  width: 24vmin;
+  height: 24vmin;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(var(--radar-rgb), 0.26) 0%, transparent 68%);
+  opacity: var(--wave-peak);
+  transition: opacity 0.6s linear;
+}
+
+/* One-shot flare fired the moment a device joins — it both celebrates the
+   event and covers the phase jump from the cycle speeding up. */
+.radar-burst {
+  position: absolute;
+  width: 17vmin;
+  height: 17vmin;
+  border-radius: 50%;
+  border: 2px solid rgba(var(--radar-rgb-2), 0.9);
+  box-shadow: 0 0 6vmin rgba(var(--radar-rgb-2), 0.28);
+  opacity: 0;
+}
+
+.radar-burst.is-bursting {
+  animation: signal-burst 2s linear;
+}
+
+@keyframes signal-burst {
+  0% { transform: scale(0.2); opacity: 0; }
+  3% { opacity: calc(var(--radar-ink) * 1.3); }
+  100% { transform: scale(6); opacity: 0; }
 }
 
 .peer-grid {
@@ -850,4 +923,13 @@ main {
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+
+  /* With the animation off the waves would collapse to nothing, so pin them
+     back to the three concentric rings they grew out of. */
+  .radar-wave { opacity: calc(var(--radar-ink) * 0.42); }
+  .radar-wave:nth-child(2) { transform: scale(1); }
+  .radar-wave:nth-child(3) { transform: scale(2.1); }
+  .radar-wave:nth-child(4) { transform: scale(3.4); }
+  .radar-wave:nth-child(n + 5) { display: none; }
+  .radar-burst { display: none; }
 }
