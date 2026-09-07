@@ -9,6 +9,8 @@ export const els = {
   statusText: document.getElementById('status-text'),
   peersView: document.getElementById('peers-view'),
   peerGrid: document.getElementById('peer-grid'),
+  radar: document.getElementById('radar'),
+  radarBurst: document.getElementById('radar-burst'),
   emptyState: document.getElementById('empty-state'),
   urlHint: document.getElementById('url-hint'),
   qrWrap: document.getElementById('qr-wrap'),
@@ -75,7 +77,24 @@ export function renderSelf(self) {
   els.selfIcon.replaceChildren(deviceIcon(self.device));
 }
 
+// The background radar mirrors how much company we have: it idles slowly
+// while the network looks empty and speeds up once a device is reachable,
+// with a one-shot flare each time the crowd grows.
+let radarPeerCount = 0;
+function tuneRadar(count) {
+  els.radar.dataset.signal = count > 0 ? 'strong' : 'idle';
+  if (count > radarPeerCount) {
+    // Restart the flare even if one is still playing: drop the class, force a
+    // reflow so the animation is considered finished, then re-arm it.
+    els.radarBurst.classList.remove('is-bursting');
+    void els.radarBurst.offsetWidth;
+    els.radarBurst.classList.add('is-bursting');
+  }
+  radarPeerCount = count;
+}
+
 export function renderPeers(peers, onSelect) {
+  tuneRadar(peers.length);
   els.peerGrid.replaceChildren();
   for (const peer of peers) {
     const frag = clone('tpl-peer');
