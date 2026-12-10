@@ -35,6 +35,14 @@ func writeJSONError(w http.ResponseWriter, code int, msg string) {
 }
 
 func HandlerWithOptions(hub *Hub, opts Options) http.Handler {
+	mux := http.NewServeMux()
+	Register(mux, hub, opts)
+	return mux
+}
+
+// Register mounts the signaling endpoints onto mux so callers (such as main)
+// do not have to mirror every route name individually.
+func Register(mux *http.ServeMux, hub *Hub, opts Options) {
 	if opts.PingInterval <= 0 {
 		opts.PingInterval = 20 * time.Second
 	}
@@ -69,7 +77,6 @@ func HandlerWithOptions(hub *Hub, opts Options) http.Handler {
 		}, true
 	}
 
-	mux := http.NewServeMux()
 	mux.HandleFunc("GET /events", func(w http.ResponseWriter, r *http.Request) {
 		flusher, ok := w.(http.Flusher)
 		if !ok {
@@ -84,8 +91,12 @@ func HandlerWithOptions(hub *Hub, opts Options) http.Handler {
 		defer release()
 
 		peer, err := hub.Join(r.UserAgent(), r.URL.Query().Get("resume"))
-		if errors.Is(err, ErrTooManyPeers) {
-			http.Error(w, "server full", http.StatusServiceUnavailable)
+		if err != nil {
+			if errors.Is(err, ErrTooManyPeers) {
+				http.Error(w, "server full", http.StatusServiceUnavailable)
+			} else {
+				http.Error(w, "join failed", http.StatusInternalServerError)
+			}
 			return
 		}
 		defer peer.Detach()
@@ -95,7 +106,9 @@ func HandlerWithOptions(hub *Hub, opts Options) http.Handler {
 		w.Header().Set("X-Accel-Buffering", "no")
 
 		// Padding comment defeats intermediary buffering of small first writes.
-		fmt.Fprintf(w, ": lanbeam\n\n")
+		if _, err := fmt.Fprintf(w, ": lanbeam\n\n"); err != nil {
+			return
+		}
 		flusher.Flush()
 
 		// Keep-alive pings stop proxies and mobile radios from reaping an
@@ -106,10 +119,14 @@ func HandlerWithOptions(hub *Hub, opts Options) http.Handler {
 		for {
 			select {
 			case ev := <-peer.Events():
-				fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, ev.Data)
+				if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, ev.Data); err != nil {
+					return
+				}
 				flusher.Flush()
 			case <-ping.C:
-				fmt.Fprintf(w, ": ping\n\n")
+				if _, err := fmt.Fprintf(w, ": ping\n\n"); err != nil {
+					return
+				}
 				flusher.Flush()
 			case <-peer.Closed():
 				return
@@ -127,6 +144,11 @@ func HandlerWithOptions(hub *Hub, opts Options) http.Handler {
 		}
 		body := http.MaxBytesReader(w, r.Body, maxSignalBytes+1024)
 		if err := json.NewDecoder(body).Decode(&req); err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
+				return
+			}
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
@@ -137,6 +159,8 @@ func HandlerWithOptions(hub *Hub, opts Options) http.Handler {
 			http.Error(w, "peer gone", http.StatusNotFound)
 		case errors.Is(err, ErrTooLarge):
 			http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
+		case errors.Is(err, ErrBadPayload):
+			http.Error(w, "bad request", http.StatusBadRequest)
 		case errors.Is(err, ErrRateLimited):
 			http.Error(w, "slow down", http.StatusTooManyRequests)
 		case err != nil:
@@ -156,6 +180,11 @@ func HandlerWithOptions(hub *Hub, opts Options) http.Handler {
 		}
 		body := http.MaxBytesReader(w, r.Body, 1024)
 		if err := json.NewDecoder(body).Decode(&req); err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				writeJSONError(w, http.StatusRequestEntityTooLarge, "Request too large.")
+				return
+			}
 			writeJSONError(w, http.StatusBadRequest, "Malformed request.")
 			return
 		}
@@ -186,6 +215,4 @@ func HandlerWithOptions(hub *Hub, opts Options) http.Handler {
 			"uptimeSeconds": int64(time.Since(start).Seconds()),
 		})
 	})
-
-	return mux
 }

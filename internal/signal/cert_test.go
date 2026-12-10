@@ -41,6 +41,9 @@ func TestSelfSignedCert(t *testing.T) {
 	if got := parsed.NotAfter.Sub(parsed.NotBefore); got > 366*24*time.Hour+time.Hour {
 		t.Errorf("validity too long: %v", got)
 	}
+	if parsed.KeyUsage != x509.KeyUsageDigitalSignature {
+		t.Errorf("KeyUsage = %v, want KeyUsageDigitalSignature only for ECDSA", parsed.KeyUsage)
+	}
 	hasServerAuth := false
 	for _, eku := range parsed.ExtKeyUsage {
 		if eku == x509.ExtKeyUsageServerAuth {
@@ -76,5 +79,14 @@ func TestLANAddressesAreIPv4NonLoopback(t *testing.T) {
 		if ip.IsLoopback() {
 			t.Errorf("%v is loopback", ip)
 		}
+		if ip.IsLinkLocalUnicast() {
+			t.Errorf("%v is link-local", ip)
+		}
+	}
+	if !isVirtualInterface("docker0") || !isVirtualInterface("br-abc123") || !isVirtualInterface("tailscale0") {
+		t.Error("expected virtual interfaces to be detected")
+	}
+	if isVirtualInterface("eth0") || isVirtualInterface("wlan0") || isVirtualInterface("enp3s0") {
+		t.Error("physical LAN interfaces misclassified as virtual")
 	}
 }

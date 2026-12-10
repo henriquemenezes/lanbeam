@@ -15,6 +15,8 @@ import {
 const CHUNK_SIZE = 16 * 1024;          // safe across all target browsers
 const HIGH_WATER = 1 << 20;            // pause sending above 1 MiB buffered
 const LOW_WATER = 512 * 1024;          // resume below 512 KiB
+const MAX_RAM_FILE_BYTES = 2 * 1024 * 1024 * 1024; // hard cap when assembling in RAM
+const DISCONNECT_GRACE_MS = 8000;      // tolerate transient Wi-Fi/mobile blips
 const FRAME_JSON = 0x01;
 const FRAME_CHUNK = 0x02;
 
@@ -44,8 +46,15 @@ export class Session extends EventTarget {
   #keyPair = null;
   #myPub = null;
   #identity = null;
-  #aesKey = null;
+  #sendKey = null;
+  #recvKey = null;
+  #sendSeq = 0;
+  #recvSeq = 0;
+  #sendQueue = Promise.resolve(); // serializes encrypt + send so counter nonces stay ordered
   #recvQueue = Promise.resolve(); // serializes async decrypt per message order
+  #ready;
+  #resolveReady;
+  #disconnectTimer = null;
   #incoming = null;   // { meta, chunks: [], received, started, writer }
   #outgoing = null;   // { file, meta, gate, cancelled }
   // Remote candidates that arrive (via a concurrent, unawaited handleSignal
@@ -60,6 +69,7 @@ export class Session extends EventTarget {
     this.#signaling = signaling;
     this.peer = peerInfo;
     this.initiator = initiator;
+    this.#ready = new Promise((res) => { this.#resolveReady = res; });
     this.#pc = new RTCPeerConnection(RTC_CONFIG);
 
     this.#pc.onicecandidate = (e) => {
@@ -67,7 +77,23 @@ export class Session extends EventTarget {
     };
     this.#pc.onconnectionstatechange = () => {
       const s = this.#pc.connectionState;
-      if (s === 'failed' || s === 'disconnected' || s === 'closed') {
+      if (s === 'connected') {
+        this.#clearDisconnectTimer();
+        return;
+      }
+      if (s === 'disconnected') {
+        if (!this.#disconnectTimer && this.state !== 'closed') {
+          this.#disconnectTimer = setTimeout(() => {
+            this.#disconnectTimer = null;
+            if (this.#pc.connectionState !== 'connected') {
+              this.close('Peer disconnected');
+            }
+          }, DISCONNECT_GRACE_MS);
+        }
+        return;
+      }
+      if (s === 'failed' || s === 'closed') {
+        this.#clearDisconnectTimer();
         this.close(s === 'failed' ? 'Connection failed' : 'Peer disconnected');
       }
     };
@@ -80,12 +106,19 @@ export class Session extends EventTarget {
   }
 
   async start() {
-    this.#keyPair = await generateKeyPair();
-    this.#myPub = await exportPublicKey(this.#keyPair);
-    this.#identity = await deviceIdentity(); // null when storage is unavailable
+    try {
+      this.#keyPair = await generateKeyPair();
+      this.#myPub = await exportPublicKey(this.#keyPair);
+      this.#identity = await deviceIdentity(); // null when storage is unavailable
+    } finally {
+      this.#resolveReady();
+    }
+    if (this.state === 'closed') return;
     if (this.initiator) {
       const offer = await this.#pc.createOffer();
+      if (this.state === 'closed') return;
       await this.#pc.setLocalDescription(offer);
+      if (this.state === 'closed') return;
       await this.#send({ kind: 'offer', sdp: this.#pc.localDescription.sdp, pub: this.#myPub, ...(await this.#identityFields()) });
     }
   }
@@ -102,19 +135,28 @@ export class Session extends EventTarget {
 
   // Handles a relayed signaling message from our peer.
   async handleSignal(data) {
+    if (!data || typeof data !== 'object' || this.state === 'closed') return;
     try {
       switch (data.kind) {
         case 'offer': {
+          await this.#ready;
+          if (this.state === 'closed') return;
           await this.#deriveKey(data);
+          if (this.state === 'closed') return;
           await this.#pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
           await this.#flushPendingCandidates();
           const answer = await this.#pc.createAnswer();
+          if (this.state === 'closed') return;
           await this.#pc.setLocalDescription(answer);
+          if (this.state === 'closed') return;
           await this.#send({ kind: 'answer', sdp: this.#pc.localDescription.sdp, pub: this.#myPub, ...(await this.#identityFields()) });
           break;
         }
         case 'answer':
+          await this.#ready;
+          if (this.state === 'closed') return;
           await this.#deriveKey(data);
+          if (this.state === 'closed') return;
           await this.#pc.setRemoteDescription({ type: 'answer', sdp: data.sdp });
           await this.#flushPendingCandidates();
           break;
@@ -137,7 +179,7 @@ export class Session extends EventTarget {
           this.close(declineText(this.peer.name, data.reason), { notifyPeer: false });
           break;
         case 'bye':
-          this.close('Peer left the session');
+          this.close('Peer left the session', { notifyPeer: false });
           break;
       }
     } catch (err) {
@@ -163,7 +205,7 @@ export class Session extends EventTarget {
     };
     const gate = {};
     gate.promise = new Promise((res, rej) => { gate.resolve = res; gate.reject = rej; });
-    this.#outgoing = { file, meta, gate };
+    this.#outgoing = { file, meta, gate, cancelled: false };
 
     await this.#sendJSON({ t: 'file-offer', ...meta });
     this.#emit('transfer', { dir: 'out', meta, phase: 'waiting' });
@@ -171,6 +213,8 @@ export class Session extends EventTarget {
     try {
       await gate.promise; // peer accepted
       await this.#pumpFile(file, meta);
+      if (this.state === 'closed') throw new Error('session closed');
+      if (this.#outgoing?.cancelled) throw new Error('cancelled');
       await this.#sendJSON({ t: 'file-done', id: meta.id });
       this.#emit('transfer', { dir: 'out', meta, phase: 'done' });
     } finally {
@@ -180,8 +224,10 @@ export class Session extends EventTarget {
 
   // writer, when given, is a WritableStream sink (File System Access API):
   // chunks stream straight to disk instead of assembling a Blob in RAM.
+  // Returns true if the offer was still pending and acted on, false if it had
+  // already been cancelled or replaced.
   respondToOffer(accept, writer = null) {
-    if (!this.#incoming || this.#incoming.started) return;
+    if (!this.#incoming || this.#incoming.started) return false;
     if (accept) {
       this.#incoming.started = true;
       this.#incoming.writer = writer;
@@ -191,16 +237,17 @@ export class Session extends EventTarget {
       this.#sendJSON({ t: 'file-decline', id: this.#incoming.meta.id }).catch(() => {});
       this.#incoming = null;
     }
+    return true;
   }
 
   // Receiver-side cancel of the transfer in progress: tells the sender to
   // stop pumping and discards everything received so far.
-  cancelIncoming() {
+  cancelIncoming(reason = 'Cancelled') {
     const inc = this.#incoming;
     if (!inc || !inc.started) return;
     this.#sendJSON({ t: 'file-cancel', id: inc.meta.id }).catch(() => {});
     this.#abortIncoming();
-    this.#emit('transfer', { dir: 'in', meta: inc.meta, phase: 'cancelled' });
+    this.#emit('transfer', { dir: 'in', meta: inc.meta, phase: 'cancelled', reason });
   }
 
   // Sender-side cancel: interrupts the pump loop (or the accept wait) and
@@ -229,7 +276,12 @@ export class Session extends EventTarget {
   close(reason = 'Session closed', { notifyPeer = true } = {}) {
     if (this.state === 'closed') return;
     this.state = 'closed';
-    if (this.#outgoing) this.#outgoing.gate.reject(new Error(reason));
+    this.#clearDisconnectTimer();
+    this.#resolveReady();
+    if (this.#outgoing) {
+      this.#outgoing.cancelled = true;
+      this.#outgoing.gate.reject(new Error(reason));
+    }
     this.#abortIncoming();
     if (notifyPeer) this.#signaling.send(this.peer.id, { kind: 'bye' }).catch(() => {});
     try { this.#channel?.close(); } catch { /* already closed */ }
@@ -239,16 +291,39 @@ export class Session extends EventTarget {
 
   // ---- internals ----------------------------------------------------------
 
+  #clearDisconnectTimer() {
+    if (this.#disconnectTimer) {
+      clearTimeout(this.#disconnectTimer);
+      this.#disconnectTimer = null;
+    }
+  }
+
   async #deriveKey({ pub: theirPub, idPub, sig }) {
-    if (idPub && sig) {
-      // A forged signature means someone is splicing identities — abort.
-      if (!(await verifySessionKey(idPub, sig, theirPub))) {
+    if (!theirPub || typeof theirPub !== 'string') {
+      throw new Error('missing peer public key');
+    }
+    let verifiedIdPub = null;
+    if (idPub || sig) {
+      // Partial identity fields or a forged signature mean someone is
+      // splicing identities — abort rather than downgrading silently.
+      if (!idPub || !sig || !(await verifySessionKey(idPub, sig, theirPub))) {
         throw new Error('peer identity signature invalid');
       }
+      verifiedIdPub = idPub;
       this.peerFingerprint = await fingerprintOf(idPub);
     }
-    const { key, sas } = await deriveSession(this.#keyPair, this.#myPub, theirPub);
-    this.#aesKey = key;
+    const { sendKey, recvKey, sas } = await deriveSession(
+      this.#keyPair,
+      this.#myPub,
+      theirPub,
+      {
+        initiator: this.initiator,
+        myIdPub: this.#identity?.pubB64 ?? null,
+        theirIdPub: verifiedIdPub,
+      },
+    );
+    this.#sendKey = sendKey;
+    this.#recvKey = recvKey;
     this.sas = sas;
     this.#maybeOpen();
   }
@@ -257,6 +332,7 @@ export class Session extends EventTarget {
     const queued = this.#pendingCandidates;
     this.#pendingCandidates = [];
     for (const cand of queued) {
+      if (this.state === 'closed') return;
       await this.#pc.addIceCandidate(cand).catch(() => {});
     }
   }
@@ -279,15 +355,16 @@ export class Session extends EventTarget {
   }
 
   #maybeOpen() {
-    if (this.state === 'connecting' && this.#aesKey && this.#channel?.readyState === 'open') {
+    if (this.state === 'connecting' && this.#sendKey && this.#recvKey && this.#channel?.readyState === 'open') {
       this.state = 'open';
       this.#emit('open', { sas: this.sas, fingerprint: this.peerFingerprint });
     }
   }
 
   async #onFrame(buffer) {
-    if (!this.#aesKey || this.state === 'closed') return;
-    const plain = await decryptFrame(this.#aesKey, buffer);
+    if (!this.#recvKey || this.state === 'closed') return;
+    const plain = await decryptFrame(this.#recvKey, this.#recvSeq++, buffer);
+    if (plain.length === 0) throw new Error('empty frame');
     const type = plain[0];
     const body = plain.subarray(1);
     if (type === FRAME_JSON) {
@@ -298,17 +375,19 @@ export class Session extends EventTarget {
   }
 
   #onControl(msg) {
+    if (!msg || typeof msg !== 'object') return;
     switch (msg.t) {
       case 'text':
         this.#emit('text', { body: String(msg.body ?? '') });
         break;
-      case 'file-offer':
-        if (this.#incoming) { // busy: one transfer at a time
-          this.#sendJSON({ t: 'file-decline', id: msg.id });
+      case 'file-offer': {
+        const size = Number(msg.size);
+        if (this.#incoming || !Number.isSafeInteger(size) || size < 0) {
+          this.#sendJSON({ t: 'file-decline', id: msg.id }).catch(() => {});
           return;
         }
         this.#incoming = {
-          meta: { id: msg.id, name: String(msg.name ?? 'file'), size: Number(msg.size) || 0, mime: String(msg.mime ?? '') },
+          meta: { id: msg.id, name: String(msg.name ?? 'file'), size, mime: String(msg.mime ?? '') },
           chunks: [],
           received: 0,
           started: false,
@@ -316,6 +395,7 @@ export class Session extends EventTarget {
         };
         this.#emit('file-offer', { meta: this.#incoming.meta });
         break;
+      }
       case 'file-accept':
         if (this.#outgoing?.meta.id === msg.id) this.#outgoing.gate.resolve();
         break;
@@ -328,8 +408,10 @@ export class Session extends EventTarget {
         return this.#finishIncoming(msg.id);
       case 'file-cancel':
         if (this.#incoming?.meta.id === msg.id) {
+          const meta = this.#incoming.meta;
+          const pending = !this.#incoming.started;
           this.#abortIncoming();
-          this.#emit('transfer', { dir: 'in', meta: null, phase: 'cancelled' });
+          this.#emit('transfer', { dir: 'in', meta, phase: 'cancelled', pending });
         }
         if (this.#outgoing?.meta.id === msg.id && !this.#outgoing.cancelled) {
           this.#outgoing.cancelled = true; // pump loop checks this each chunk
@@ -342,13 +424,22 @@ export class Session extends EventTarget {
   async #onChunk(bytes) {
     const inc = this.#incoming;
     if (!inc || !inc.started) return;
-    inc.received += bytes.length;
+    const nextReceived = inc.received + bytes.length;
+    if (nextReceived > inc.meta.size) {
+      this.cancelIncoming('File exceeded announced size');
+      return;
+    }
+    if (!inc.writer && nextReceived > MAX_RAM_FILE_BYTES) {
+      this.cancelIncoming('File too large for memory');
+      return;
+    }
+    inc.received = nextReceived;
     if (inc.writer) {
       try {
         // Copy: the subarray view aliases the decrypted frame buffer.
         await inc.writer.write(bytes.slice());
       } catch {
-        this.cancelIncoming(); // disk write failed; keep the session alive
+        this.cancelIncoming('Disk write failed'); // keep the session alive
         return;
       }
     } else {
@@ -359,13 +450,18 @@ export class Session extends EventTarget {
 
   async #finishIncoming(id) {
     const inc = this.#incoming;
-    if (!inc || inc.meta.id !== id) return;
+    if (!inc || !inc.started || inc.meta.id !== id) return;
+    if (inc.received !== inc.meta.size) {
+      this.#abortIncoming();
+      this.#emit('transfer', { dir: 'in', meta: inc.meta, phase: 'cancelled', reason: 'Transfer incomplete' });
+      return;
+    }
     this.#incoming = null;
     if (inc.writer) {
       try {
         await inc.writer.close();
       } catch {
-        this.#emit('transfer', { dir: 'in', meta: inc.meta, phase: 'cancelled' });
+        this.#emit('transfer', { dir: 'in', meta: inc.meta, phase: 'cancelled', reason: 'Could not save file' });
         return;
       }
       this.#emit('file', { meta: inc.meta, blob: null });
@@ -404,12 +500,23 @@ export class Session extends EventTarget {
   #drain() {
     return new Promise((resolve) => {
       const ch = this.#channel;
-      const done = () => { ch.removeEventListener('bufferedamountlow', done); resolve(); };
+      let settled = false;
+      let timer = 0;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearInterval(timer);
+        ch?.removeEventListener('bufferedamountlow', done);
+        resolve();
+      };
+      if (!ch || ch.readyState !== 'open' || ch.bufferedAmount <= LOW_WATER || this.state === 'closed' || this.#outgoing?.cancelled) {
+        done();
+        return;
+      }
       ch.addEventListener('bufferedamountlow', done);
-      // Fallback poll in case the event never fires (e.g. channel closing).
-      const timer = setInterval(() => {
-        if (!ch || ch.readyState !== 'open' || ch.bufferedAmount <= LOW_WATER) {
-          clearInterval(timer);
+      // Fallback poll in case the event never fires (e.g. channel closing or cancel).
+      timer = setInterval(() => {
+        if (!ch || ch.readyState !== 'open' || ch.bufferedAmount <= LOW_WATER || this.state === 'closed' || this.#outgoing?.cancelled) {
           done();
         }
       }, 200);
@@ -421,14 +528,23 @@ export class Session extends EventTarget {
     await this.#sendFrame(FRAME_JSON, body);
   }
 
-  async #sendFrame(type, bodyBytes) {
-    if (this.state === 'closed' || this.#channel?.readyState !== 'open') {
-      throw new Error('channel not open');
-    }
-    const plain = new Uint8Array(1 + bodyBytes.length);
-    plain[0] = type;
-    plain.set(bodyBytes, 1);
-    this.#channel.send(await encryptFrame(this.#aesKey, plain));
+  #sendFrame(type, bodyBytes) {
+    const run = async () => {
+      if (this.state === 'closed' || !this.#sendKey || this.#channel?.readyState !== 'open') {
+        throw new Error('channel not open');
+      }
+      const plain = new Uint8Array(1 + bodyBytes.length);
+      plain[0] = type;
+      plain.set(bodyBytes, 1);
+      const frame = await encryptFrame(this.#sendKey, this.#sendSeq++, plain);
+      if (this.state === 'closed' || this.#channel?.readyState !== 'open') {
+        throw new Error('channel not open');
+      }
+      this.#channel.send(frame);
+    };
+    const next = this.#sendQueue.then(run, run);
+    this.#sendQueue = next.catch(() => {});
+    return next;
   }
 
   async #send(data) {

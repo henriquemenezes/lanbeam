@@ -1,0 +1,16 @@
+.git
+.github
+contrib
+ct
+dist
+docs
+install
+test
+lanbeam
+cover.out
+*.log
+*.md
+Makefile
+eslint.config.mjs
+Dockerfile
+docker-compose.yml

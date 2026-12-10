@@ -54,6 +54,7 @@ const workerGlobals = {
   fetch: 'readonly',
   URL: 'readonly',
   location: 'readonly',
+  Response: 'readonly',
 };
 
 const nodeGlobals = {
@@ -63,6 +64,8 @@ const nodeGlobals = {
   fetch: 'readonly',
   setTimeout: 'readonly',
   URL: 'readonly',
+  crypto: 'readonly',
+  TextEncoder: 'readonly',
   document: 'readonly', // page.waitForFunction callbacks execute in the browser
 };
 

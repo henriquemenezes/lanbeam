@@ -21,8 +21,8 @@ echo "==> Downloading binary"
 echo "    ${TARBALL}"
 mkdir -p /opt/lanbeam
 curl -fsSL "${TARBALL}" | tar -C /opt/lanbeam -xzf -
-chmod +x /opt/lanbeam/lanbeam-${ARCH}
-mv /opt/lanbeam/lanbeam-${ARCH} /opt/lanbeam/lanbeam
+chmod +x "/opt/lanbeam/lanbeam-${ARCH}"
+mv "/opt/lanbeam/lanbeam-${ARCH}" /opt/lanbeam/lanbeam
 
 echo "==> Creating systemd service"
 cat <<EOF >/etc/systemd/system/lanbeam.service
@@ -33,6 +33,11 @@ After=network.target
 [Service]
 ExecStart=/opt/lanbeam/lanbeam -addr :8443
 WorkingDirectory=/opt/lanbeam
+DynamicUser=yes
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
 Restart=always
 RestartSec=5
 

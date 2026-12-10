@@ -4,3 +4,8 @@
 
 # Local dev binary from `go build -o lanbeam .`
 /lanbeam
+
+# Coverage and local logs
+cover.out
+*.log
+.DS_Store

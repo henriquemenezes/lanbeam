@@ -1,0 +1,13 @@
+services:
+  lanbeam:
+    image: ghcr.io/henriquemenezes/lanbeam:latest
+    container_name: lanbeam
+    # Host networking lets LanBeam discover your real LAN IP for onboarding QR
+    # codes and keeps direct LAN WebRTC connections seamless.
+    network_mode: host
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped

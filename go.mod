@@ -1,3 +1,3 @@
-module lanbeam
+module github.com/henriquemenezes/lanbeam
 
-go 1.26
+go 1.22

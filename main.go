@@ -7,9 +7,11 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"embed"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -18,13 +20,18 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
-	"lanbeam/internal/signal"
+	sig "github.com/henriquemenezes/lanbeam/internal/signal"
 )
 
 //go:embed web
 var webFS embed.FS
+
+// version is overridden at build time via -ldflags="-X main.version=...".
+var version = "dev"
 
 func main() {
 	addr := flag.String("addr", ":8443", "HTTPS listen address")
@@ -37,27 +44,30 @@ func main() {
 		log.Fatal(err)
 	}
 
-	hub := signal.NewHub()
+	hub := sig.NewHub()
 	if *verbose {
 		hub.Logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
 	}
-	api := signal.Handler(hub)
 	mux := http.NewServeMux()
 	mux.Handle("/", noStore(http.FileServerFS(staticFS)))
-	mux.Handle("/events", api)
-	mux.Handle("/signal", api)
-	mux.Handle("/name", api)
-	mux.Handle("/healthz", api)
+	sig.Register(mux, hub, sig.Options{})
 	mux.HandleFunc("GET /addrs", addrsHandler(*addr))
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	baseCtx := func(net.Listener) context.Context { return ctx }
+	handler := securityHeaders(mux)
 
 	server := &http.Server{
 		Addr:              *addr,
-		Handler:           securityHeaders(mux),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       baseCtx,
 	}
 
-	ips := signal.LANAddresses()
-	cert, err := signal.SelfSignedCert(ips)
+	ips := sig.LANAddresses()
+	cert, err := sig.SelfSignedCert(ips)
 	if err != nil {
 		log.Fatalf("generating TLS certificate: %v", err)
 	}
@@ -68,21 +78,38 @@ func main() {
 
 	printBanner(*addr, *httpAddr, ips)
 
+	errCh := make(chan error, 2)
+	var httpSrv *http.Server
 	if *httpAddr != "" {
+		httpSrv = &http.Server{
+			Addr:              *httpAddr,
+			Handler:           handler,
+			ReadHeaderTimeout: 10 * time.Second,
+			BaseContext:       baseCtx,
+		}
 		go func() {
-			httpSrv := &http.Server{
-				Addr:              *httpAddr,
-				Handler:           securityHeaders(mux),
-				ReadHeaderTimeout: 10 * time.Second,
-			}
-			if err := httpSrv.ListenAndServe(); err != http.ErrServerClosed {
-				log.Fatalf("http listener: %v", err)
+			if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- fmt.Errorf("http listener: %w", err)
 			}
 		}()
 	}
 
-	if err := server.ListenAndServeTLS("", ""); err != http.ErrServerClosed {
-		log.Fatalf("https listener: %v", err)
+	go func() {
+		if err := server.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- fmt.Errorf("https listener: %w", err)
+		}
+	}()
+
+	select {
+	case err := <-errCh:
+		log.Fatal(err)
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdownCtx)
+		if httpSrv != nil {
+			_ = httpSrv.Shutdown(shutdownCtx)
+		}
 	}
 }
 
@@ -91,9 +118,13 @@ func main() {
 func addrsHandler(addr string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		urls := []string{}
-		if _, port, err := net.SplitHostPort(addr); err == nil && port != "0" {
-			for _, ip := range signal.LANAddresses() {
-				urls = append(urls, fmt.Sprintf("https://%s:%s", ip, port))
+		if host, port, err := net.SplitHostPort(addr); err == nil && port != "0" {
+			if host != "" && host != "0.0.0.0" && host != "::" {
+				urls = append(urls, "https://"+net.JoinHostPort(host, port))
+			} else {
+				for _, ip := range sig.LANAddresses() {
+					urls = append(urls, "https://"+net.JoinHostPort(ip.String(), port))
+				}
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -130,7 +161,7 @@ func printBanner(addr, httpAddr string, ips []net.IP) {
 		port = "8443"
 	}
 	fmt.Fprintln(os.Stderr, "")
-	fmt.Fprintln(os.Stderr, "  ⚡ LanBeam — LAN-only encrypted sharing")
+	fmt.Fprintf(os.Stderr, "  ⚡ LanBeam (%s) — LAN-only encrypted sharing\n", version)
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "  Open on every device (same Wi-Fi/network):")
 	for _, ip := range ips {

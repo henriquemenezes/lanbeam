@@ -3,7 +3,7 @@
 // with a cache fallback that keeps the PWA opening while the relay binary
 // is down. Signaling endpoints are never intercepted.
 
-const CACHE = 'lanbeam-v1';
+const CACHE = 'lanbeam-v2';
 const SHELL = [
   '/',
   '/css/style.css',
@@ -16,7 +16,7 @@ const SHELL = [
   '/manifest.json',
   '/icon.svg',
 ];
-const LIVE_PATHS = new Set(['/events', '/signal', '/healthz', '/addrs']);
+const LIVE_PATHS = new Set(['/events', '/signal', '/name', '/healthz', '/addrs']);
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)));
@@ -42,12 +42,16 @@ self.addEventListener('fetch', (e) => {
       const fresh = await fetch(e.request);
       if (fresh.ok) {
         const cache = await caches.open(CACHE);
-        cache.put(e.request, fresh.clone());
+        cache.put(e.request, fresh.clone()).catch(() => {});
       }
       return fresh;
     } catch {
       const cached = await caches.match(e.request);
-      return cached ?? caches.match('/');
+      if (cached) return cached;
+      if (e.request.mode === 'navigate') {
+        return (await caches.match('/')) ?? Response.error();
+      }
+      return Response.error();
     }
   })());
 });

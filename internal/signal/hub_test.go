@@ -96,6 +96,12 @@ func TestRelayRequiresValidTokenAndPeer(t *testing.T) {
 	if err := h.Relay(tokenA, "nope", payload); !errors.Is(err, ErrUnknownPeer) {
 		t.Fatalf("unknown peer: got %v, want ErrUnknownPeer", err)
 	}
+	if err := h.Relay(tokenA, b.ID(), nil); !errors.Is(err, ErrBadPayload) {
+		t.Fatalf("empty payload: got %v, want ErrBadPayload", err)
+	}
+	if err := h.Relay(tokenA, b.ID(), json.RawMessage(`null`)); !errors.Is(err, ErrBadPayload) {
+		t.Fatalf("null payload: got %v, want ErrBadPayload", err)
+	}
 	big := json.RawMessage(`"` + strings.Repeat("x", maxSignalBytes) + `"`)
 	if err := h.Relay(tokenA, b.ID(), big); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("oversized: got %v, want ErrTooLarge", err)
@@ -326,10 +332,14 @@ func TestRelayCountAndBrowserLabels(t *testing.T) {
 	}
 
 	cases := map[string]string{
-		"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36": "Chrome · Windows",
-		"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Gecko/20100101 Firefox/121.0":          "Firefox · macOS",
-		"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Version/17.0 Safari/604.1":      "Safari · iOS",
-		"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Edg/120.0 Chrome/120 Safari/537.36": "Edge · Linux",
+		"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36":      "Chrome · Windows",
+		"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Gecko/20100101 Firefox/121.0":               "Firefox · macOS",
+		"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Version/17.0 Safari/604.1":           "Safari · iOS",
+		"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) FxiOS/120.0 Mobile Safari/605.1.15":  "Firefox · iOS",
+		"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) EdgiOS/120.0 Mobile Safari/605.1.15": "Edge · iOS",
+		"Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 EdgA/120.0 Mobile":            "Edge · Android",
+		"Mozilla/5.0 (iPod touch; CPU iPhone OS 15_0 like Mac OS X) Safari/604.1":                    "Safari · iOS",
+		"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Edg/120.0 Chrome/120 Safari/537.36":      "Edge · Linux",
 		"curl/8.0": "Browser",
 	}
 	for ua, want := range cases {
@@ -458,5 +468,59 @@ func drainAll(p *Peer) {
 		default:
 			return
 		}
+	}
+}
+
+func TestDetachedPeersDoNotStarveLiveJoins(t *testing.T) {
+	h := NewHub()
+	h.MaxPeers = 2
+	h.Grace = time.Minute
+
+	a, err := h.Join("ua-a", "resume-peer-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain(t, a, "welcome")
+	b, err := h.Join("ua-b", "resume-peer-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain(t, b, "welcome")
+	drain(t, a, "peer-joined")
+
+	// Detach a (stays in grace window). Calling Detach twice must be a safe no-op.
+	a.Detach()
+	a.Detach()
+
+	// Hub is at MaxPeers=2, but a is detached: a new live peer must evict a
+	// rather than receiving ErrTooManyPeers.
+	c, err := h.Join("ua-c", "resume-peer-c")
+	if err != nil {
+		t.Fatalf("live join blocked by detached peer: %v", err)
+	}
+	drain(t, c, "welcome")
+	if h.Count() != 2 {
+		t.Fatalf("Count = %d, want 2", h.Count())
+	}
+}
+
+func TestShortResumeKeyIgnored(t *testing.T) {
+	h := NewHub()
+	h.Grace = time.Minute
+
+	a, err := h.Join("ua-a", "short")
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain(t, a, "welcome")
+
+	// Short key must not match a (which would hijack a's identity).
+	b, err := h.Join("ua-b", "short")
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain(t, b, "welcome")
+	if b.ID() == a.ID() {
+		t.Fatal("short resume key collided and reused another peer's identity")
 	}
 }

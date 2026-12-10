@@ -14,7 +14,8 @@ const signaling = new Signaling();
 
 let peers = new Map(); // id -> PeerInfo
 let session = null;    // active Session or null
-let sasConfirmed = false; // user attested the SAS matches; gates all sending
+let sasConfirmed = false; // user attested the SAS matches; gates sending and incoming content
+let preSasQueue = [];  // incoming text/file-offer events held until SAS is confirmed
 let sendQueue = Promise.resolve(); // serializes outgoing file transfers
 
 // The peer whose connection request is on screen right now. An incoming offer
@@ -70,7 +71,10 @@ signaling.addEventListener('peer-left', (e) => {
   const peer = peers.get(e.detail.id);
   peers.delete(e.detail.id);
   pendingSignals.delete(e.detail.id);
-  if (pendingRequest === e.detail.id) ui.closeConnectRequest('gone');
+  if (pendingRequest === e.detail.id) {
+    pendingRequest = null;
+    ui.closeConnectRequest('gone');
+  }
   refreshPeers();
   if (session && session.peer.id === e.detail.id && session.state !== 'open') {
     // Signaling-level departure only matters before the P2P link is up;
@@ -84,7 +88,8 @@ signaling.addEventListener('down', () => {
 });
 
 signaling.addEventListener('signal', async (e) => {
-  const { from, data } = e.detail;
+  const { from, data } = e.detail ?? {};
+  if (!data || typeof data !== 'object') return;
   const peer = peers.get(from);
 
   if (session && session.peer.id === from) {
@@ -98,6 +103,7 @@ signaling.addEventListener('signal', async (e) => {
 
   // The caller gave up while their request was still on our screen.
   if (pendingRequest === from && data.kind === 'bye') {
+    pendingRequest = null;
     ui.closeConnectRequest('gone');
     return;
   }
@@ -151,7 +157,16 @@ async function requestSession(peer, offer) {
   pendingRequest = peer.id;
   let outcome;
   try {
-    outcome = await ui.askConnectRequest(peer, { trusted: await offerIsTrusted(offer) });
+    const trusted = await offerIsTrusted(offer);
+    // Caller may have vanished, cancelled, or we may have started a session
+    // while verifying the identity signature above.
+    if (pendingRequest !== peer.id || !peers.has(peer.id)) return;
+    if (session) {
+      pendingSignals.delete(peer.id);
+      await signaling.send(peer.id, { kind: 'decline', reason: 'busy' });
+      return;
+    }
+    outcome = await ui.askConnectRequest(peer, { trusted });
   } finally {
     if (pendingRequest === peer.id) pendingRequest = null;
   }
@@ -187,88 +202,100 @@ async function offerIsTrusted(offer) {
 // ---- session lifecycle ------------------------------------------------------
 
 async function openSession(peer, initiator, firstSignal = null) {
-  session = new Session(signaling, peer, initiator);
+  const s = new Session(signaling, peer, initiator);
+  session = s;
   sasConfirmed = false;
+  preSasQueue = [];
+  incomingItem = null;
   ui.showSessionView(peer, { initiator });
 
-  session.addEventListener('open', (e) => {
+  const flushPreSas = () => {
+    const queued = preSasQueue;
+    preSasQueue = [];
+    for (const ev of queued) {
+      if (session !== s || s.state !== 'open') return;
+      if (ev.type === 'text') ui.addTextItem('in', ev.body);
+      else if (ev.type === 'file-offer') handleFileOffer(s, peer, ev.meta);
+    }
+  };
+
+  s.addEventListener('open', (e) => {
+    if (session !== s) return;
     const { sas, fingerprint } = e.detail;
     const trusted = fingerprint !== null && isTrustedDevice(fingerprint);
     if (trusted) sasConfirmed = true;
     ui.markSessionOpen(sas, {
       trusted,
       onConfirm: () => {
+        if (session !== s) return;
         sasConfirmed = true;
         if (fingerprint) rememberTrustedDevice(fingerprint);
+        flushPreSas();
       },
       onMismatch: () => {
+        if (session !== s) return;
         teardownSession('Security codes did not match');
         ui.showPeersView();
         ui.toast('Codes differ: the connection is not trustworthy and was closed.', 'error');
       },
     });
+    if (trusted) flushPreSas();
     ui.toast(trusted
       ? `Secure channel with ${peer.name} — device verified earlier`
       : `Secure channel with ${peer.name} — confirm the code to start sharing`);
   });
 
-  session.addEventListener('closed', (e) => {
-    if (session?.peer.id === peer.id) {
+  s.addEventListener('closed', (e) => {
+    if (session === s) {
       session = null;
+      sasConfirmed = false;
+      preSasQueue = [];
+      incomingItem = null;
       ui.showPeersView();
       ui.toast(e.detail.reason, 'info');
     }
   });
 
-  session.addEventListener('text', (e) => {
+  s.addEventListener('text', (e) => {
+    if (session !== s) return;
+    if (!sasConfirmed) {
+      if (preSasQueue.length < 64) preSasQueue.push({ type: 'text', body: e.detail.body });
+      return;
+    }
     ui.addTextItem('in', e.detail.body);
   });
 
-  session.addEventListener('file-offer', async (e) => {
-    const meta = e.detail.meta;
-    // Small files assemble in RAM and auto-download; big ones stream straight
-    // to disk (File System Access API) so size is bounded by disk, not RAM.
-    const STREAM_THRESHOLD = 256 * 1024 * 1024;
-    const wantStream = 'showSaveFilePicker' in window && meta.size > STREAM_THRESHOLD;
-    // Without streaming, the whole file is assembled in RAM; warn from 1 GiB.
-    const warning = !wantStream && meta.size > 1 << 30
-      ? `This browser keeps the whole file in memory while receiving — ${ui.formatBytes(meta.size)} may crash the tab.`
-      : '';
-    const accept = await ui.askFileOffer(peer.name, meta, warning);
-    if (!session) return;
-
-    let writer = null;
-    if (accept && wantStream) {
-      // Still inside the accept-click user gesture, so the picker may open.
-      try {
-        const handle = await window.showSaveFilePicker({ suggestedName: meta.name });
-        writer = await handle.createWritable();
-      } catch (err) {
-        if (err?.name === 'AbortError') { // user closed the picker: decline
-          session?.respondToOffer(false);
-          return;
-        }
-        writer = null; // picker unavailable; fall back to in-RAM Blob
-      }
-      if (!session) { writer?.abort().catch(() => {}); return; }
+  s.addEventListener('file-offer', (e) => {
+    if (session !== s) return;
+    if (!sasConfirmed) {
+      if (preSasQueue.length < 64) preSasQueue.push({ type: 'file-offer', meta: e.detail.meta });
+      return;
     }
-    session.respondToOffer(accept, writer);
-    if (accept) {
-      incomingItem = ui.addFileItem('in', meta, () => session?.cancelIncoming());
-    }
+    handleFileOffer(s, peer, e.detail.meta);
   });
 
-  session.addEventListener('transfer', (e) => {
-    const { dir, phase, received, sent } = e.detail;
-    if (dir === 'in' && incomingItem) {
-      if (phase === 'receiving') incomingItem.progress(received ?? 0);
-      if (phase === 'cancelled') { incomingItem.fail('Cancelled'); incomingItem = null; }
+  s.addEventListener('transfer', (e) => {
+    if (session !== s) return;
+    const { dir, phase, received, sent, pending, reason, meta } = e.detail;
+    if (dir === 'in') {
+      if (phase === 'receiving' && incomingItem) incomingItem.progress(received ?? 0);
+      if (phase === 'cancelled') {
+        if (pending) {
+          preSasQueue = preSasQueue.filter((ev) => !(ev.type === 'file-offer' && ev.meta.id === meta?.id));
+          ui.closeFileOffer();
+        }
+        if (incomingItem) {
+          incomingItem.fail(reason || 'Cancelled');
+          incomingItem = null;
+        }
+      }
     } else if (dir === 'out' && outgoingItem && phase === 'sending') {
       outgoingItem.progress(sent ?? 0);
     }
   });
 
-  session.addEventListener('file', (e) => {
+  s.addEventListener('file', (e) => {
+    if (session !== s) return;
     if (incomingItem) {
       incomingItem.finish(e.detail.blob);
       incomingItem = null;
@@ -276,15 +303,60 @@ async function openSession(peer, initiator, firstSignal = null) {
     ui.toast(`Received ${e.detail.meta.name}`, 'success');
   });
 
-  await session.start();
-  if (firstSignal) await session.handleSignal(firstSignal);
+  await s.start();
+  if (session !== s || s.state === 'closed') return;
+  if (firstSignal) await s.handleSignal(firstSignal);
+  if (session !== s || s.state === 'closed') return;
 
   // Replay any candidates that arrived (and were buffered) before this
   // session existed to receive them.
   const queued = pendingSignals.get(peer.id);
   if (queued) {
     pendingSignals.delete(peer.id);
-    for (const data of queued) await session.handleSignal(data);
+    for (const data of queued) {
+      if (session !== s || s.state === 'closed') return;
+      await s.handleSignal(data);
+    }
+  }
+}
+
+async function handleFileOffer(s, peer, meta) {
+  // Small files assemble in RAM and auto-download; big ones stream straight
+  // to disk (File System Access API) so size is bounded by disk, not RAM.
+  const STREAM_THRESHOLD = 256 * 1024 * 1024;
+  const wantStream = 'showSaveFilePicker' in window && meta.size > STREAM_THRESHOLD;
+  // Without streaming, the whole file is assembled in RAM; warn from 1 GiB.
+  const warning = !wantStream && meta.size > 1 << 30
+    ? `This browser keeps the whole file in memory while receiving — ${ui.formatBytes(meta.size)} may crash the tab.`
+    : '';
+  const accept = await ui.askFileOffer(peer.name, meta, warning);
+  if (session !== s || s.state !== 'open') return;
+
+  let writer = null;
+  if (accept && wantStream) {
+    // Still inside the accept-click user gesture, so the picker may open.
+    try {
+      const handle = await window.showSaveFilePicker({ suggestedName: meta.name });
+      writer = await handle.createWritable();
+    } catch (err) {
+      if (err?.name === 'AbortError') { // user closed the picker: decline
+        s.respondToOffer(false);
+        return;
+      }
+      writer = null; // picker unavailable; fall back to in-RAM Blob
+    }
+    if (session !== s || s.state !== 'open') {
+      writer?.abort().catch(() => {});
+      return;
+    }
+  }
+  const applied = s.respondToOffer(accept, writer);
+  if (!applied) {
+    writer?.abort().catch(() => {});
+    return;
+  }
+  if (accept) {
+    incomingItem = ui.addFileItem('in', meta, () => s.cancelIncoming());
   }
 }
 
@@ -337,18 +409,9 @@ function readPreferredName() {
 
 // Characters that render as nothing (or as a direction switch) in a peer
 // card: they would let one device pose as a pixel-perfect twin of another.
-// The server rejects them too — this only spares a round trip.
+// Mirrors Go's unicode.IsControl (Cc) and unicode.Cf in internal/signal/names.go.
 function hasHiddenChars(name) {
-  for (const ch of name) {
-    const c = ch.codePointAt(0);
-    if (c < 0x20 || (c >= 0x7f && c <= 0x9f)) return true;  // C0 / DEL / C1
-    if (c === 0x00ad || c === 0xfeff) return true;          // soft hyphen, BOM
-    if (c >= 0x200b && c <= 0x200f) return true;            // zero-width, LRM/RLM
-    if (c >= 0x2028 && c <= 0x202e) return true;            // separators, bidi overrides
-    if (c >= 0x2060 && c <= 0x2064) return true;            // invisible operators
-    if (c >= 0x2066 && c <= 0x2069) return true;            // bidi isolates
-  }
-  return false;
+  return /[\p{Cc}\p{Cf}]/u.test(name);
 }
 
 // Local mirror of the server's format rules, so an obviously unusable name is
@@ -401,6 +464,9 @@ function teardownSession(reason, opts) {
   const s = session;
   session = null; // prevent the 'closed' handler from double-navigating
   sasConfirmed = false;
+  preSasQueue = [];
+  incomingItem = null;
+  ui.closeFileOffer();
   s?.close(reason, opts);
 }
 
@@ -422,11 +488,18 @@ function refreshPeers() {
 function sendCurrentText() {
   const body = ui.els.textInput.value.trim();
   if (!body || !session || session.state !== 'open' || !sasConfirmed) return;
-  session.sendText(body).then(() => {
-    ui.addTextItem('out', body);
-    ui.els.textInput.value = '';
-    autoGrow();
-  }).catch(() => ui.toast('Send failed', 'error'));
+  const target = session;
+  ui.els.textInput.value = '';
+  autoGrow();
+  target.sendText(body).then(() => {
+    if (session === target) ui.addTextItem('out', body);
+  }).catch(() => {
+    if (!ui.els.textInput.value) {
+      ui.els.textInput.value = body;
+      autoGrow();
+    }
+    ui.toast('Send failed', 'error');
+  });
 }
 
 // Files transfer strictly one at a time, but any number can be queued; each

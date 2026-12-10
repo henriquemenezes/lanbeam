@@ -1,57 +1,86 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-# Copyright (c) 2021-2026 tteck
-# Author: <your name>
-# License: MIT | https://github.com/community-scripts/ProxmoxVE/raw/main/LICENSE
-# Source: https://github.com/GITHUB_REPO
+# LanBeam — Debian LXC / Linux container installer
+# Source:  https://github.com/henriquemenezes/lanbeam
+# License: MIT (Copyright (c) 2026 Henrique Menezes)
 
-source /dev/stdin <<<"$FUNCTIONS_FILE_PATH"
-color
-verb_ip6
-catch_errors
-setting_up_container
-network_check
-update_os
+REPO="henriquemenezes/lanbeam"
 
-msg_info "Installing Dependencies"
-$STD apt-get install -y ca-certificates curl
-msg_ok "Installed Dependencies"
+echo "==> Installing dependencies"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends ca-certificates curl
 
-msg_info "Installing LanBeam"
-mkdir -p /opt/lanbeam
-ARCH=$(dpkg --print-architecture)   # amd64 or arm64
-if [[ -n "${LANBEAM_BASE_URL}" ]]; then
-  # Local/dev override: LANBEAM_BASE_URL=http://192.168.1.x:8000 bash install.sh
-  TARBALL="${LANBEAM_BASE_URL}/lanbeam-dev-linux-${ARCH}.tar.gz"
+ARCH=$(dpkg --print-architecture)
+case "${ARCH}" in
+  amd64|arm64) ;;
+  *)
+    echo "ERROR: unsupported architecture: ${ARCH}" >&2
+    exit 1
+    ;;
+esac
+
+TMPDIR=$(mktemp -d)
+trap 'rm -rf "${TMPDIR}"' EXIT
+
+if [[ -n "${LANBEAM_BASE_URL:-}" ]]; then
   RELEASE="dev"
+  TARBALL_NAME="lanbeam-dev-linux-${ARCH}.tar.gz"
+  TARBALL_URL="${LANBEAM_BASE_URL}/dist/proxmox/${TARBALL_NAME}"
+  echo "==> Downloading LanBeam (${RELEASE}) from ${TARBALL_URL}"
+  curl -fsSL "${TARBALL_URL}" -o "${TMPDIR}/${TARBALL_NAME}"
 else
-  RELEASE=$(curl -fsSL "https://api.github.com/repos/GITHUB_REPO/releases/latest" \
-    | grep '"tag_name"' | cut -d'"' -f4)
-  TARBALL="https://github.com/GITHUB_REPO/releases/download/${RELEASE}/lanbeam-${RELEASE}-linux-${ARCH}.tar.gz"
-fi
-curl -fsSL "${TARBALL}" | tar -C /opt/lanbeam -xzf - --strip-components=0
-chmod +x /opt/lanbeam/lanbeam-${ARCH}
-mv /opt/lanbeam/lanbeam-${ARCH} /opt/lanbeam/lanbeam
-msg_ok "Installed LanBeam ${RELEASE}"
+  RELEASE=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
+    | grep '"tag_name"' | head -n1 | cut -d'"' -f4)
+  if [[ -z "${RELEASE}" ]]; then
+    echo "ERROR: failed to determine latest LanBeam release from GitHub" >&2
+    exit 1
+  fi
+  TARBALL_NAME="lanbeam-${RELEASE}-linux-${ARCH}.tar.gz"
+  TARBALL_URL="https://github.com/${REPO}/releases/download/${RELEASE}/${TARBALL_NAME}"
+  CHECKSUMS_URL="https://github.com/${REPO}/releases/download/${RELEASE}/checksums.txt"
 
-msg_info "Creating Service"
-cat <<EOF >/etc/systemd/system/lanbeam.service
+  echo "==> Downloading LanBeam ${RELEASE} (${ARCH})"
+  curl -fsSL "${TARBALL_URL}" -o "${TMPDIR}/${TARBALL_NAME}"
+  if curl -fsSL "${CHECKSUMS_URL}" -o "${TMPDIR}/checksums.txt" 2>/dev/null; then
+    (cd "${TMPDIR}" && grep " ${TARBALL_NAME}\$" checksums.txt | sha256sum -c - >/dev/null)
+    echo "  ✓ SHA-256 verified"
+  fi
+fi
+
+mkdir -p /opt/lanbeam
+tar -C "${TMPDIR}" -xzf "${TMPDIR}/${TARBALL_NAME}"
+chmod +x "${TMPDIR}/lanbeam-${ARCH}"
+mv "${TMPDIR}/lanbeam-${ARCH}" /opt/lanbeam/lanbeam
+
+echo "==> Creating hardened systemd service"
+cat <<'EOF' >/etc/systemd/system/lanbeam.service
 [Unit]
-Description=LanBeam — LAN-only P2P sharing relay
-After=network.target
+Description=LanBeam — LAN-only encrypted P2P sharing relay
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 ExecStart=/opt/lanbeam/lanbeam -addr :8443
 WorkingDirectory=/opt/lanbeam
+DynamicUser=yes
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
 Restart=always
 RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
 EOF
-systemctl enable -q --now lanbeam
-msg_ok "Created Service"
 
-motd_ssh
-customize
-cleanup_lxc
+systemctl daemon-reload
+systemctl enable -q --now lanbeam
+
+echo "==> Cleaning up apt cache"
+apt-get autoremove -y -qq
+apt-get clean -qq
+
+echo "==> LanBeam ${RELEASE} installed and listening on :8443"

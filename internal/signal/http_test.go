@@ -191,6 +191,13 @@ func TestHTTPSignalErrorMapping(t *testing.T) {
 	if resp := postSignal(t, srv.URL, wa.Token, wa.You.ID, big); resp.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized = %d, want 413", resp.StatusCode)
 	}
+	huge := strings.Repeat("x", maxSignalBytes+4096)
+	if resp := postSignal(t, srv.URL, wa.Token, wa.You.ID, huge); resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("over MaxBytesReader = %d, want 413", resp.StatusCode)
+	}
+	if resp := postSignal(t, srv.URL, wa.Token, wa.You.ID, nil); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("null payload = %d, want 400", resp.StatusCode)
+	}
 	resp, err := http.Post(srv.URL+"/signal", "application/json", strings.NewReader("{not json"))
 	if err != nil {
 		t.Fatal(err)

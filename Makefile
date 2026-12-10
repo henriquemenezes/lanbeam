@@ -27,6 +27,7 @@ cover:
 	$(GO) tool cover -func=cover.out | tail -1
 
 smoke:
+	node test/crypto.test.mjs
 	node test/qr.test.mjs
 	node test/smoke.mjs
 

@@ -29,7 +29,7 @@ make staticcheck        # honnef.co/go/tools/cmd/staticcheck
 make test               # go test -race ./...
 make cover              # race + coverage profile for internal/...
 make lint-js            # eslint over web/js, web/sw.js, test, eslint.config.mjs
-make smoke              # node test/qr.test.mjs && node test/smoke.mjs
+make smoke              # node test/crypto.test.mjs && node test/qr.test.mjs && node test/smoke.mjs
 make proxmox             # cross-compile linux/amd64+arm64 release tarballs into dist/proxmox
 ```
 
@@ -67,7 +67,8 @@ Makefile targets: `backend` (fmt/vet/staticcheck/build/test), `frontend`
 - `main.go` — wires everything: embeds `web/` via `go:embed`, serves it with
   `no-store` caching (so devices always run what the binary in front of them
   serves), generates the self-signed TLS cert at startup, sets a strict CSP
-  (`securityHeaders`), and mounts the signaling routes.
+  (`securityHeaders`), registers signaling routes via `signal.Register`, and
+  handles graceful `SIGINT`/`SIGTERM` shutdown.
 - `internal/signal/hub.go` — the core state machine. `Hub` holds all
   connected peers in memory (`peers`, `byToken`, `byResume` maps guarded by
   one mutex). A `peer` struct tracks its SSE event queue, a resume-grace
@@ -75,19 +76,18 @@ Makefile targets: `backend` (fmt/vet/staticcheck/build/test), `frontend`
   relay and rename). `Join`/`attachLocked` handle both fresh connections and
   **resume**: a client that reconnects within `Grace` (15s default) with the
   same `resumeKey` gets its old identity (ID + token) back silently, no
-  join/leave churn. `Relay` forwards opaque JSON payloads between peers by
-  token, never inspecting content. `Rename` is the one place peer state is
-  mutated after join: names are unique network-wide (case-insensitively,
-  `nameFreeLocked`) so a peer card identifies exactly one device, and the
-  change is broadcast as `peer-renamed`. `Peer` is the per-attachment handle
-  an HTTP handler drains; `Detach` starts the grace window, `Leave` removes
-  immediately.
-- `internal/signal/http.go` — `Handler`/`HandlerWithOptions` build the
-  `GET /events` (SSE), `POST /signal`, `POST /name`, `GET /healthz` routes on
-  top of a `Hub`. Also caps concurrent `/events` streams per source IP
-  (`MaxStreamsPerIP`, default 8) independently of the hub's peer cap. Every
-  route added here must also be mounted in `main.go`, which registers the
-  signaling paths on its own mux one by one.
+  join/leave churn. When at `MaxPeers`, `Join` evicts the oldest detached
+  peer before refusing live connections. `Relay` forwards opaque non-null JSON
+  payloads between peers by token, never inspecting content. `Rename` is the
+  one place peer state is mutated after join: names are unique network-wide
+  (case-insensitively, `nameFreeLocked`) so a peer card identifies exactly
+  one device, and the change is broadcast as `peer-renamed`. `Peer` is the
+  per-attachment handle an HTTP handler drains; `Detach` starts the grace
+  window, `Leave` removes immediately.
+- `internal/signal/http.go` — `Handler`/`HandlerWithOptions`/`Register` mount
+  the `GET /events` (SSE), `POST /signal`, `POST /name`, `GET /healthz` routes
+  on top of a `Hub`. Also caps concurrent `/events` streams per source IP
+  (`MaxStreamsPerIP`, default 8) independently of the hub's peer cap.
 - `internal/signal/cert.go` — in-memory ECDSA P-256 self-signed cert
   generation (SANs cover localhost + every detected LAN IP) and LAN IPv4
   address discovery; nothing is ever written to disk.
@@ -118,10 +118,12 @@ per active connection) → `crypto.js` (stateless crypto helpers) → `ui.js`
   (`bufferedAmountLowThreshold`/`#drain`) and the file offer/accept/cancel
   state machine — exactly one transfer runs in each direction at a time.
 - `crypto.js` — stateless crypto primitives only, no session/UI state:
-  ephemeral ECDH P-256 → HKDF-SHA-256 → AES-256-GCM per session; a 6-digit
-  SAS derived from both public keys for MITM detection; a separate
-  long-term ECDSA identity (non-extractable key in IndexedDB) used to sign
-  the ephemeral key for TOFU pinning across sessions.
+  ephemeral ECDH P-256 → HKDF-SHA-256 → directional AES-256-GCM keys with
+  monotonic counter nonces (bound as AAD) per session; a 6-digit SAS derived
+  from both ephemeral and long-term identity public keys (`idPub`) for MITM
+  and identity-substitution detection; a separate long-term ECDSA identity
+  (non-extractable key in IndexedDB, singleton-cached) used to sign the
+  ephemeral key for TOFU pinning across sessions.
 - `main.js` — orchestration and the **1-to-1 session policy**: at most one
   active session; clicking a peer initiates, while an **incoming offer opens
   nothing until the user accepts it** (`requestSession`) — the offer is held
@@ -154,10 +156,13 @@ and sending must stay gated on SAS confirmation (`sasConfirmed` in
 
 ### Distribution
 
-- `ct/` — Proxmox VE community-scripts-style LXC installer
-  (`lanbeam.sh`/`lanbeam-dev.sh`) that builds/updates LanBeam inside a
-  container.
-- `install/` — the actual install/update scripts run inside the container.
+- `ct/` — Standalone Proxmox VE LXC installer & in-container updater
+  (`ct/lanbeam.sh`) plus local dev helper (`ct/lanbeam-dev.sh`).
+- `install/` — Debian LXC installer (`lanbeam-install.sh`) with SHA-256
+  release verification and hardened systemd service.
+- `contrib/community-scripts/` — Upstream-ready submission files for
+  `community-scripts/ProxmoxVE` (`ct/`, `install/`, `lanbeam.json`).
+- `Dockerfile` / `docker-compose.yml` — Minimal `scratch` multi-arch container.
 - `make proxmox` cross-builds `linux/{amd64,arm64}` binaries and packages
   them as tarballs in `dist/proxmox/` for the installer to fetch without
   needing a Go toolchain in the container.
