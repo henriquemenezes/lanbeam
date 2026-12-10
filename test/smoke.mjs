@@ -95,9 +95,12 @@ const browser = await chromium.launch({
 });
 
 try {
-  const ctx = await browser.newContext({ acceptDownloads: true });
-  const a = await ctx.newPage();
-  const b = await ctx.newPage();
+  // Two separate browser contexts simulate two independent devices: separate
+  // IndexedDB identity keys, separate localStorage (TOFU + preferred name).
+  const ctxA = await browser.newContext({ acceptDownloads: true });
+  const ctxB = await browser.newContext({ acceptDownloads: true });
+  const a = await ctxA.newPage();
+  const b = await ctxB.newPage();
   const errors = [];
   for (const [name, page] of [['A', a], ['B', b]]) {
     page.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));
@@ -153,6 +156,18 @@ try {
   assert.ok(await b.locator('#session-view').isHidden(), 'declining must not open a session panel');
   console.log('✓ connection request declined on both sides');
 
+  // SAS mismatch ("Codes differ") closes the session on both sides without
+  // pinning the device as trusted.
+  await a.locator('.peer').first().click();
+  await b.waitForSelector('#connect-dialog[open]');
+  await b.click('#connect-accept');
+  await a.waitForSelector('#sas:not([hidden])', { timeout: 15000 });
+  await b.waitForSelector('#sas:not([hidden])', { timeout: 15000 });
+  await b.click('#sas-mismatch');
+  await a.waitForSelector('#peers-view:not([hidden])', { timeout: 10000 });
+  await b.waitForSelector('#peers-view:not([hidden])', { timeout: 10000 });
+  console.log('✓ SAS mismatch closes session on both sides');
+
   // A dials B again; B accepts and both sides reach the open state with
   // matching SAS.
   await a.locator('.peer').first().click();
@@ -166,22 +181,25 @@ try {
   assert.strictEqual(sasA, sasB, 'verification codes must match');
   console.log('✓ session open, SAS match:', sasA);
 
-  // The composer stays locked until the SAS is confirmed on each device.
+  // The composer stays locked until the SAS is confirmed on each device, and
+  // incoming content is held back until the receiver confirms too.
   assert.ok(await a.locator('#text-input').isDisabled(), 'composer must be locked before SAS confirmation');
   assert.ok(await a.locator('#send-btn').isDisabled(), 'send must be locked before SAS confirmation');
   await a.click('#sas-confirm');
-  await b.click('#sas-confirm');
   await a.waitForSelector('#text-input:not([disabled])');
-  await b.waitForSelector('#text-input:not([disabled])');
-  console.log('✓ SAS confirmation unlocks the composer');
 
-  // Text A -> B.
   const secret = 'hunter2-⚡-token';
   await a.fill('#text-input', secret);
   await a.click('#send-btn');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.strictEqual(await b.locator('.feed-item.in').count(), 0,
+    'incoming messages must not render before the receiver confirms the SAS');
+
+  await b.click('#sas-confirm');
+  await b.waitForSelector('#text-input:not([disabled])');
   await b.waitForSelector('.feed-item.in .bubble-text');
   assert.strictEqual(await b.locator('.feed-item.in .bubble-text').textContent(), secret);
-  console.log('✓ text A→B delivered');
+  console.log('✓ SAS gate blocks sending & incoming content until confirmed, then delivers A→B');
 
   // Text B -> A.
   await b.fill('#text-input', 'pong');
@@ -206,7 +224,8 @@ try {
   console.log('✓ file B→A transferred intact (65 KB)');
 
   // Sender-side cancel: B offers another file and cancels while A's accept
-  // dialog is still open; B's bubble must settle as "Cancelled".
+  // dialog is still open; B's bubble settles as "Cancelled" and A's dialog
+  // closes automatically (no stale dialog left behind).
   await b.setInputFiles('#file-input', {
     name: 'cancelled.bin', mimeType: 'application/octet-stream', buffer: payload,
   });
@@ -214,8 +233,8 @@ try {
   await b.click('.feed-item.out .file-cancel');
   await b.waitForFunction(() => [...document.querySelectorAll('.feed-item.out .file-status')]
     .some((el) => el.textContent === 'Cancelled'));
-  await a.click('#offer-decline'); // clear the stale dialog
-  console.log('✓ transfer cancel settles the sender');
+  await a.waitForSelector('#offer-dialog', { state: 'hidden', timeout: 5000 });
+  console.log('✓ transfer cancel settles sender and closes receiver offer dialog');
 
   // Session teardown returns both to the radar.
   await a.click('#session-back');

@@ -1,0 +1,38 @@
+{
+  "name": "LanBeam",
+  "slug": "lanbeam",
+  "categories": [11],
+  "date_created": "2026-12-09",
+  "type": "ct",
+  "updateable": true,
+  "privileged": false,
+  "interface_port": 8443,
+  "documentation": "https://github.com/henriquemenezes/lanbeam#readme",
+  "website": "https://github.com/henriquemenezes/lanbeam",
+  "logo": "https://raw.githubusercontent.com/henriquemenezes/lanbeam/main/web/icon.svg",
+  "config_path": "",
+  "description": "Zero-install, LAN-only, end-to-end encrypted P2P text and file sharing between any two devices with a browser. Single Go binary, zero dependencies, RAM-only signaling relay.",
+  "install_methods": [
+    {
+      "type": "default",
+      "script": "ct/lanbeam.sh",
+      "resources": {
+        "cpu": 1,
+        "ram": 512,
+        "hdd": 4,
+        "os": "debian",
+        "version": "13"
+      }
+    }
+  ],
+  "default_credentials": {
+    "username": null,
+    "password": null
+  },
+  "notes": [
+    {
+      "text": "LanBeam serves HTTPS with a fresh in-memory self-signed certificate; accept the one-time browser warning on each device. Content security is enforced end-to-end via WebRTC + AES-256-GCM and a 6-digit verification code.",
+      "type": "info"
+    }
+  ]
+}

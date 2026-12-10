@@ -5,6 +5,7 @@
 package signal
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -24,9 +25,13 @@ const maxSignalBytes = 64 * 1024
 // considered dead and disconnected.
 const eventBuffer = 32
 
-// maxResumeKeyLen bounds the client-chosen resume key; anything longer is
-// treated as absent rather than stored.
-const maxResumeKeyLen = 64
+// minResumeKeyLen / maxResumeKeyLen bound the client-chosen resume key;
+// keys outside this range are treated as absent rather than stored so short
+// predictable values cannot collide or hijack another peer's session.
+const (
+	minResumeKeyLen = 8
+	maxResumeKeyLen = 64
+)
 
 // Defaults for the Hub tunables; tests shrink them for speed.
 const (
@@ -55,8 +60,9 @@ type peer struct {
 	token     string
 	resumeKey string
 
-	attachGen   int  // bumps on every (re)attach; guards stale detaches
-	detached    bool // true while inside the reconnect grace window
+	attachGen   int       // bumps on every (re)attach; guards stale detaches
+	detached    bool      // true while inside the reconnect grace window
+	detachedAt  time.Time // when the peer entered the grace window
 	detachTimer *time.Timer
 
 	events chan Event    // outbound queue of the current attachment
@@ -103,6 +109,7 @@ var (
 	ErrRateLimited  = errors.New("rate limited")
 	ErrBadName      = errors.New("invalid name")
 	ErrNameTaken    = errors.New("name already in use")
+	ErrBadPayload   = errors.New("invalid payload")
 )
 
 func randomHex(n int) string {
@@ -134,7 +141,7 @@ func (h *Hub) log(msg string, args ...any) {
 // broadcast — the client only receives a fresh welcome with the current
 // roster. Returns ErrTooManyPeers when the hub is at capacity.
 func (h *Hub) Join(userAgent, resumeKey string) (*Peer, error) {
-	if len(resumeKey) > maxResumeKeyLen {
+	if len(resumeKey) < minResumeKeyLen || len(resumeKey) > maxResumeKeyLen {
 		resumeKey = ""
 	}
 	h.mu.Lock()
@@ -148,7 +155,12 @@ func (h *Hub) Join(userAgent, resumeKey string) (*Peer, error) {
 	}
 
 	if len(h.peers) >= h.MaxPeers {
-		return nil, ErrTooManyPeers
+		// Evict the oldest detached peer still waiting in its grace window
+		// before refusing a live connection, so churn from disconnected
+		// streams cannot exhaust hub capacity.
+		if !h.evictOldestDetachedLocked() {
+			return nil, ErrTooManyPeers
+		}
 	}
 
 	p := &peer{
@@ -322,10 +334,33 @@ func (h *Hub) removeLocked(p *peer) {
 	}
 }
 
+// evictOldestDetachedLocked removes the peer that has been sitting detached
+// the longest, freeing its slot for an incoming live peer. Caller holds h.mu.
+func (h *Hub) evictOldestDetachedLocked() bool {
+	var oldest *peer
+	for _, p := range h.peers {
+		if !p.detached {
+			continue
+		}
+		if oldest == nil || p.detachedAt.Before(oldest.detachedAt) {
+			oldest = p
+		}
+	}
+	if oldest == nil {
+		return false
+	}
+	h.removeLocked(oldest)
+	return true
+}
+
 // Relay forwards an opaque payload from the peer identified by token to the
 // peer identified by toID. The payload is never inspected. Each sender is
 // throttled by a token bucket (RelayRate/RelayBurst).
 func (h *Hub) Relay(token, toID string, payload json.RawMessage) error {
+	trimmed := bytes.TrimSpace(payload)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ErrBadPayload
+	}
 	if len(payload) > maxSignalBytes {
 		return ErrTooLarge
 	}
@@ -410,8 +445,8 @@ func (pr *Peer) Detach() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	p := pr.p
-	if p.attachGen != pr.gen {
-		return // a newer attachment owns this peer now
+	if p.attachGen != pr.gen || p.detached {
+		return // a newer attachment owns this peer or it was already detached
 	}
 	if _, ok := h.peers[p.info.ID]; !ok {
 		return // already removed (evicted or Leave)
@@ -421,6 +456,7 @@ func (pr *Peer) Detach() {
 		return
 	}
 	p.detached = true
+	p.detachedAt = time.Now()
 	h.log("peer detached", "id", p.info.ID, "grace", h.Grace)
 	gen := p.attachGen
 	p.detachTimer = time.AfterFunc(h.Grace, func() {

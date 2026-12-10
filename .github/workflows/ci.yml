@@ -2,7 +2,11 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   backend:
@@ -18,6 +22,8 @@ jobs:
         run: make vet
       - name: staticcheck
         run: make staticcheck
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
       - name: build
         run: make build
       - name: tests (race)
@@ -32,6 +38,17 @@ jobs:
           node-version: '22'
       - name: eslint
         run: make lint-js
+      - name: crypto unit test
+        run: node test/crypto.test.mjs
+
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck (standalone installers)
+        run: shellcheck ct/lanbeam.sh ct/lanbeam-dev.sh install/lanbeam-install.sh install/lanbeam-install-dev.sh
+      - name: bash syntax (all scripts)
+        run: bash -n ct/*.sh install/*.sh contrib/community-scripts/ct/*.sh contrib/community-scripts/install/*.sh
 
   smoke:
     runs-on: ubuntu-latest
@@ -46,8 +63,10 @@ jobs:
       - name: install playwright-core + chromium
         working-directory: test
         run: |
-          npm install
+          npm ci
           npm exec -- playwright-core install --with-deps chromium
+      - name: crypto unit test
+        run: node test/crypto.test.mjs
       - name: qr encoder test
         run: node test/qr.test.mjs
       - name: smoke test

@@ -3,26 +3,41 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#0a0e1a">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0B0D10" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#F4F5F7" media="(prefers-color-scheme: light)">
   <title>LanBeam — encrypted LAN sharing</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="/css/style.css">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%236366f1'/%3E%3Cstop offset='1' stop-color='%2322d3ee'/%3E%3C/linearGradient%3E%3C/defs%3E%3Ccircle cx='16' cy='16' r='14' fill='url(%23g)'/%3E%3Cpath d='M17.5 7 10 18h5l-1.5 7L21 14h-5z' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
 </head>
 <body>
-  <div class="aurora" aria-hidden="true"></div>
+  <div class="ambient" aria-hidden="true"></div>
 
   <header class="app-header">
     <div class="brand">
       <span class="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 32 32" width="26" height="26"><path d="M17.5 7 10 18h5l-1.5 7L21 14h-5z" fill="currentColor"/></svg>
+        <svg viewBox="0 0 32 32" width="28" height="28">
+          <path d="M12.2 10.6a7.2 7.2 0 0 1 7.6 0M12.2 21.4a7.2 7.2 0 0 0 7.6 0" fill="none" stroke="currentColor" stroke-opacity="0.45" stroke-width="1.6" stroke-linecap="round"/>
+          <line x1="10.5" y1="16" x2="21.5" y2="16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          <polygon points="16,13 19,16 16,19 13,16" fill="currentColor"/>
+          <circle cx="7.5" cy="16" r="2.5" fill="none" stroke="var(--brand-node)" stroke-width="1.8"/>
+          <circle cx="24.5" cy="16" r="2.5" fill="currentColor"/>
+        </svg>
       </span>
-      <span class="brand-name">LanBeam</span>
+      <span class="brand-text">
+        <span class="brand-name">LanBeam</span>
+        <span class="brand-tag">LAN · E2E</span>
+      </span>
     </div>
-    <div class="status" id="status" data-state="connecting" aria-live="polite">
-      <span class="status-dot" aria-hidden="true"></span>
-      <span id="status-text">Connecting…</span>
+    <div class="header-controls">
+      <div class="status" id="status" data-state="connecting" aria-live="polite">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="status-text">Connecting…</span>
+      </div>
+      <button type="button" id="theme-toggle" class="icon-btn theme-btn" title="Switch color theme" aria-label="Switch color theme">
+        <span id="theme-icon" aria-hidden="true"></span>
+      </button>
     </div>
   </header>
 
@@ -30,84 +45,128 @@
     <!-- Discovery / radar view -->
     <section id="peers-view" class="view">
       <div class="radar" id="radar" data-signal="idle" aria-hidden="true">
+        <div class="radar-grid"></div>
         <div class="radar-core"></div>
-        <div class="radar-wave"></div>
-        <div class="radar-wave"></div>
-        <div class="radar-wave"></div>
-        <div class="radar-wave"></div>
-        <div class="radar-wave"></div>
-        <div class="radar-wave"></div>
+        <div class="radar-layer radar-layer-idle">
+          <div class="radar-wave"></div>
+          <div class="radar-wave"></div>
+          <div class="radar-wave"></div>
+          <div class="radar-wave"></div>
+        </div>
+        <div class="radar-layer radar-layer-active">
+          <div class="radar-wave"></div>
+          <div class="radar-wave"></div>
+          <div class="radar-wave"></div>
+          <div class="radar-wave"></div>
+          <div class="radar-wave"></div>
+        </div>
         <div class="radar-burst" id="radar-burst"></div>
       </div>
 
-      <div id="peer-grid" class="peer-grid" role="list" aria-label="Nearby devices"></div>
+      <div class="peers-stage">
+        <div id="peers-header" class="peers-header" hidden>
+          <span class="telemetry-label" id="peers-count">Nearby devices</span>
+          <span class="telemetry-sep" aria-hidden="true">·</span>
+          <span class="telemetry-sub">Select a device to open a direct link</span>
+        </div>
 
-      <div id="empty-state" class="empty-state" hidden>
-        <h2>No one else here yet</h2>
-        <p>Open this page on another device connected to the <strong>same network</strong> and it will appear here.</p>
-        <p class="hint" id="url-hint"></p>
-        <div class="qr-wrap" id="qr-wrap" hidden>
-          <canvas id="qr-canvas" aria-label="QR code with this page's address"></canvas>
-          <p class="qr-caption">Scan with the other device's camera</p>
+        <div id="peer-grid" class="peer-grid" role="list" aria-label="Nearby devices"></div>
+
+        <div id="empty-state" class="empty-state" hidden>
+          <p class="telemetry-label">Local network only · Zero cloud</p>
+          <h2>No other devices on this network yet</h2>
+          <p class="empty-desc">Open this address on another phone or computer on the <strong>same Wi-Fi or LAN</strong> to pair directly.</p>
+          <div class="url-bar">
+            <code class="hint" id="url-hint"></code>
+            <button type="button" id="url-copy" class="url-copy-btn" aria-label="Copy address" title="Copy address">
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+              <span id="url-copy-text">Copy</span>
+            </button>
+          </div>
+          <div class="qr-wrap" id="qr-wrap" hidden>
+            <div class="qr-frame">
+              <canvas id="qr-canvas" aria-label="QR code with this page's address"></canvas>
+            </div>
+            <p class="qr-caption">Scan with another device's camera</p>
+          </div>
         </div>
       </div>
 
-      <button type="button" class="self-chip" id="self-chip" hidden title="Change your device name">
-        <span class="self-icon" id="self-icon"></span>
-        <span>You are <strong id="self-name"></strong></span>
-        <svg class="self-edit" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
-      </button>
+      <div class="peers-dock">
+        <button type="button" class="self-chip" id="self-chip" hidden title="Change your device name">
+          <span class="self-icon" id="self-icon" aria-hidden="true"></span>
+          <span class="self-meta">
+            <span class="self-prefix">This device</span>
+            <strong id="self-name"></strong>
+          </span>
+          <span class="self-edit-badge" aria-hidden="true">
+            <svg class="self-edit" viewBox="0 0 24 24" width="14" height="14"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/></svg>
+          </span>
+        </button>
+      </div>
     </section>
 
     <!-- Active session view -->
     <section id="session-view" class="view" hidden>
       <div class="session-card">
         <div class="session-head">
-          <button id="session-back" class="icon-btn" title="Close session" aria-label="Close session">
-            <svg viewBox="0 0 24 24" width="20" height="20"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <button type="button" id="session-back" class="icon-btn" title="Close session" aria-label="Close session">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
           <div class="session-peer">
-            <span class="session-peer-icon" id="session-peer-icon"></span>
-            <div>
+            <span class="session-peer-icon" id="session-peer-icon" aria-hidden="true"></span>
+            <div class="session-peer-meta">
               <div class="session-peer-name" id="session-peer-name"></div>
               <div class="session-peer-sub" id="session-peer-sub">Establishing secure channel…</div>
             </div>
           </div>
-          <div class="sas" id="sas" hidden title="Compare this code on both devices — matching codes mean the connection is private.">
-            <svg viewBox="0 0 24 24" width="14" height="14"><path d="M12 2 4 6v6c0 5 3.4 8.6 8 10 4.6-1.4 8-5 8-10V6l-8-4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+          <div class="sas" id="sas" data-verified="false" hidden title="Compare this code on both devices — matching codes prove the link is end-to-end private.">
+            <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M12 2 4 6v6c0 5 3.4 8.6 8 10 4.6-1.4 8-5 8-10V6l-8-4z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/></svg>
             <span id="sas-code"></span>
           </div>
         </div>
 
-        <div class="sas-verify" id="sas-verify" role="alertdialog" aria-labelledby="sas-verify-text" hidden>
-          <p id="sas-verify-text">Before sharing, check that the security code above is <strong>identical on both devices</strong>. Matching codes mean no one can read what you send.</p>
+        <div class="sas-verify" id="sas-verify" role="region" aria-labelledby="sas-verify-text" hidden>
+          <div class="sas-verify-head">
+            <span class="sas-verify-eyebrow">Verify security code</span>
+            <div class="sas-verify-code" id="sas-verify-code" aria-hidden="true"></div>
+          </div>
+          <p id="sas-verify-text">Confirm this code is <strong>identical on both devices</strong> before sharing. Matching codes rule out interception.</p>
           <div class="sas-verify-actions">
-            <button id="sas-mismatch" class="btn ghost">Codes differ</button>
-            <button id="sas-confirm" class="btn primary">Codes match</button>
+            <button type="button" id="sas-mismatch" class="btn danger-ghost">Codes differ</button>
+            <button type="button" id="sas-confirm" class="btn primary">Codes match</button>
           </div>
         </div>
 
         <div class="feed" id="feed" aria-live="polite"></div>
 
         <div class="composer">
-          <label class="icon-btn file-btn" title="Send a file">
-            <svg viewBox="0 0 24 24" width="22" height="22"><path d="M21 12.5 12.6 21a5.5 5.5 0 0 1-7.8-7.8l8.5-8.5a3.7 3.7 0 0 1 5.2 5.2l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6l7.8-7.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            <input type="file" id="file-input" multiple hidden>
-          </label>
-          <textarea id="text-input" rows="1" placeholder="Type text to send…" autocomplete="off"></textarea>
-          <button id="send-btn" class="send-btn" title="Send" aria-label="Send text" disabled>
-            <svg viewBox="0 0 24 24" width="20" height="20"><path d="M3 12 21 4l-4 16-5.5-5.5L8 17l-1-5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
-          </button>
+          <div class="composer-dock">
+            <label class="icon-btn file-btn" title="Send a file">
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M21 12.5 12.6 21a5.5 5.5 0 0 1-7.8-7.8l8.5-8.5a3.7 3.7 0 0 1 5.2 5.2l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6l7.8-7.8" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <input type="file" id="file-input" class="sr-only" aria-label="Send a file" multiple>
+            </label>
+            <textarea id="text-input" rows="1" placeholder="Write a message or drop files…" autocomplete="off"></textarea>
+            <button type="button" id="send-btn" class="send-btn" title="Send" aria-label="Send text" disabled>
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </div>
         </div>
       </div>
-      <div class="drop-overlay" id="drop-overlay" hidden><div>Drop to send</div></div>
+      <div class="drop-overlay" id="drop-overlay" hidden>
+        <div class="drop-card">
+          <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Drop files to beam</span>
+        </div>
+      </div>
     </section>
   </main>
 
   <!-- Incoming connection request: nothing opens until the user accepts -->
   <dialog id="connect-dialog" class="dialog" aria-labelledby="connect-name">
+    <p class="dialog-eyebrow">Incoming direct link</p>
     <div class="connect-head">
-      <span class="connect-icon" id="connect-icon"></span>
+      <span class="connect-icon" id="connect-icon" aria-hidden="true"></span>
       <div class="connect-who">
         <h3 id="connect-name"></h3>
         <p class="connect-label" id="connect-label"></p>
@@ -115,17 +174,21 @@
     </div>
     <p>This device wants to open an <strong>encrypted connection</strong> with you. Nothing is sent or received until you accept.</p>
     <p class="connect-trust" id="connect-trust"></p>
-    <p class="connect-countdown" id="connect-countdown" aria-live="polite"></p>
+    <div class="connect-timer">
+      <p class="connect-countdown" id="connect-countdown"></p>
+      <div class="connect-progress" aria-hidden="true"><div class="connect-progress-fill" id="connect-bar"></div></div>
+    </div>
     <div class="dialog-actions">
-      <button id="connect-decline" class="btn ghost">Decline</button>
-      <button id="connect-accept" class="btn primary">Accept</button>
+      <button type="button" id="connect-decline" class="btn ghost">Decline</button>
+      <button type="button" id="connect-accept" class="btn primary">Accept</button>
     </div>
   </dialog>
 
   <!-- Rename this device -->
   <dialog id="name-dialog" class="dialog" aria-labelledby="name-title">
+    <p class="dialog-eyebrow">Device identity</p>
     <h3 id="name-title">Your device name</h3>
-    <p>This is how other devices on this network see you.</p>
+    <p>This is how other devices on this local network see you.</p>
     <form id="name-form" novalidate>
       <input id="name-input" class="text-field" type="text" maxlength="24" autocomplete="off"
              autocapitalize="words" spellcheck="false" aria-label="Device name"
@@ -139,17 +202,21 @@
   </dialog>
 
   <!-- Incoming file offer -->
-  <dialog id="offer-dialog" class="dialog">
-    <h3>Incoming file</h3>
+  <dialog id="offer-dialog" class="dialog" aria-labelledby="offer-title">
+    <p class="dialog-eyebrow">Encrypted file transfer</p>
+    <h3 id="offer-title">Incoming file</h3>
     <p><strong id="offer-peer"></strong> wants to send you:</p>
     <div class="offer-file">
+      <span class="offer-file-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="18" height="18"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/><path d="M14 3v5h5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/></svg>
+      </span>
       <span class="offer-file-name" id="offer-name"></span>
       <span class="offer-file-size" id="offer-size"></span>
     </div>
     <p class="offer-warning" id="offer-warning" hidden></p>
     <div class="dialog-actions">
-      <button id="offer-decline" class="btn ghost">Decline</button>
-      <button id="offer-accept" class="btn primary">Accept</button>
+      <button type="button" id="offer-decline" class="btn ghost">Decline</button>
+      <button type="button" id="offer-accept" class="btn primary">Accept</button>
     </div>
   </dialog>
 
@@ -157,28 +224,47 @@
 
   <!-- Static templates cloned by ui.js (no innerHTML anywhere) -->
   <template id="tpl-icon-desktop">
-    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 20h6M12 16v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M9 20h6M12 16v4" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
   </template>
   <template id="tpl-icon-phone">
-    <svg viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M11 18h2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    <svg viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M11 18h2" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
   </template>
   <template id="tpl-icon-tablet">
-    <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M11 17.5h2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M11 17.5h2" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+  </template>
+  <template id="tpl-icon-sun">
+    <svg viewBox="0 0 24 24" width="18" height="18"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+  </template>
+  <template id="tpl-icon-moon">
+    <svg viewBox="0 0 24 24" width="18" height="18"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/></svg>
+  </template>
+  <template id="tpl-icon-auto">
+    <svg viewBox="0 0 24 24" width="18" height="18"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M12 4a8 8 0 0 1 0 16V4z" fill="currentColor"/></svg>
   </template>
   <template id="tpl-peer">
-    <button class="peer" role="listitem">
-      <span class="peer-avatar"></span>
-      <span class="peer-name"></span>
-      <span class="peer-label"></span>
-    </button>
+    <div class="peer-item" role="listitem">
+      <button class="peer" type="button">
+        <span class="peer-avatar" aria-hidden="true"></span>
+        <span class="peer-info">
+          <span class="peer-name"></span>
+          <span class="peer-label"></span>
+        </span>
+        <span class="peer-arrow" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="16" height="16"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
+      </button>
+    </div>
   </template>
   <template id="tpl-file-bubble">
     <div class="bubble file-bubble">
       <div class="file-row">
+        <span class="file-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="16" height="16"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/><path d="M14 3v5h5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/></svg>
+        </span>
         <span class="file-name"></span>
         <span class="file-size"></span>
       </div>
-      <div class="progress"><div class="progress-fill"></div></div>
+      <div class="progress is-active"><div class="progress-fill"></div></div>
       <div class="file-foot">
         <div class="file-status"></div>
         <button class="file-cancel" type="button">Cancel</button>

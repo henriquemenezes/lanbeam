@@ -92,9 +92,9 @@ func browserLabel(userAgent string) string {
 	ua := strings.ToLower(userAgent)
 	var browser string
 	switch {
-	case strings.Contains(ua, "edg/"):
+	case strings.Contains(ua, "edg/") || strings.Contains(ua, "edga/") || strings.Contains(ua, "edgios/"):
 		browser = "Edge"
-	case strings.Contains(ua, "firefox/"):
+	case strings.Contains(ua, "firefox/") || strings.Contains(ua, "fxios/"):
 		browser = "Firefox"
 	case strings.Contains(ua, "chrome/") || strings.Contains(ua, "crios/"):
 		browser = "Chrome"
@@ -105,7 +105,7 @@ func browserLabel(userAgent string) string {
 	}
 	var os string
 	switch {
-	case strings.Contains(ua, "iphone"), strings.Contains(ua, "ipad"):
+	case strings.Contains(ua, "iphone"), strings.Contains(ua, "ipad"), strings.Contains(ua, "ipod"):
 		os = "iOS"
 	case strings.Contains(ua, "android"):
 		os = "Android"
