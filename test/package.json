@@ -8,6 +8,6 @@
   },
   "devDependencies": {
     "jsqr": "^1.4.0",
-    "playwright-core": "^1.45.0"
+    "playwright-core": "^1.65.2"
   }
 }
