@@ -153,4 +153,5 @@ CT_IP=$(pct exec "${VMID}" -- hostname -I 2>/dev/null | awk '{print $1}')
 
 printf '\n%bLanBeam is running in CT %s%b\n' "${GREEN}" "${VMID}" "${RESET}"
 printf '  URL : %bhttps://%s:8443%b\n' "${CYAN}" "${CT_IP}" "${RESET}"
+# shellcheck disable=SC2016
 printf '  Update later inside CT: bash -c "$(curl -fsSL https://raw.githubusercontent.com/%s/main/ct/lanbeam.sh)"\n\n' "${REPO}"
