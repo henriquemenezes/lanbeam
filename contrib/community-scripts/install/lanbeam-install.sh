@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1090,SC2154
 
 # Copyright (c) 2021-2026 community-scripts ORG
 # Author: Henrique Menezes (henriquemenezes)
@@ -13,32 +14,13 @@ setting_up_container
 network_check
 update_os
 
-msg_info "Installing Dependencies"
-$STD apt-get install -y ca-certificates curl
-msg_ok "Installed Dependencies"
-
-msg_info "Installing LanBeam"
-mkdir -p /opt/lanbeam
 ARCH=$(dpkg --print-architecture)
-RELEASE=$(curl -fsSL "https://api.github.com/repos/henriquemenezes/lanbeam/releases/latest" \
-  | grep '"tag_name"' | head -n1 | cut -d'"' -f4)
-TARBALL="lanbeam-${RELEASE}-linux-${ARCH}.tar.gz"
-TMPDIR=$(mktemp -d)
-trap 'rm -rf "${TMPDIR}"' EXIT
-curl -fsSL "https://github.com/henriquemenezes/lanbeam/releases/download/${RELEASE}/${TARBALL}" \
-  -o "${TMPDIR}/${TARBALL}"
-if curl -fsSL "https://github.com/henriquemenezes/lanbeam/releases/download/${RELEASE}/checksums.txt" \
-  -o "${TMPDIR}/checksums.txt" 2>/dev/null; then
-  (cd "${TMPDIR}" && grep " ${TARBALL}\$" checksums.txt | sha256sum -c - >/dev/null)
-fi
-tar -C "${TMPDIR}" -xzf "${TMPDIR}/${TARBALL}"
-chmod +x "${TMPDIR}/lanbeam-${ARCH}"
-mv "${TMPDIR}/lanbeam-${ARCH}" /opt/lanbeam/lanbeam
-echo "${RELEASE}" >~/.lanbeam
-msg_ok "Installed LanBeam ${RELEASE}"
+fetch_and_deploy_gh_release "lanbeam" "henriquemenezes/lanbeam" "prebuild" "latest" "/opt/lanbeam" "lanbeam-*-linux-${ARCH}.tar.gz"
+chmod +x "/opt/lanbeam/lanbeam-${ARCH}"
+mv -f "/opt/lanbeam/lanbeam-${ARCH}" /opt/lanbeam/lanbeam
 
 msg_info "Creating Service"
-cat <<EOF >/etc/systemd/system/lanbeam.service
+cat <<'EOF' >/etc/systemd/system/lanbeam.service
 [Unit]
 Description=LanBeam — LAN-only encrypted P2P sharing relay
 After=network-online.target

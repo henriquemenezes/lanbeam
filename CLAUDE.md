@@ -156,10 +156,12 @@ and sending must stay gated on SAS confirmation (`sasConfirmed` in
 
 ### Distribution
 
-- `ct/` — Standalone Proxmox VE LXC installer & in-container updater
-  (`ct/lanbeam.sh`) plus local dev helper (`ct/lanbeam-dev.sh`).
-- `install/` — Debian LXC installer (`lanbeam-install.sh`) with SHA-256
-  release verification and hardened systemd service.
+- `ct/` — Proxmox VE / Incus LXC installer & updater (`ct/lanbeam.sh`) powered
+  by the official `community-scripts/core` engine (`COMMUNITY_SCRIPTS_URL`
+  pointed at `henriquemenezes/lanbeam`), plus local dev helper (`ct/lanbeam-dev.sh`).
+- `install/` — `community-scripts`-format Debian LXC installer
+  (`lanbeam-install.sh`) deploying pre-built GitHub Release archives via
+  `fetch_and_deploy_gh_release` with a hardened `systemd` unit.
 - `contrib/community-scripts/` — Upstream-ready submission files for
   `community-scripts/ProxmoxVE` (`ct/`, `install/`, `lanbeam.json`).
 - `Dockerfile` / `docker-compose.yml` — Minimal `scratch` multi-arch container.

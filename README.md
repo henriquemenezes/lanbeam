@@ -51,7 +51,7 @@ Content **never touches the server** — the Go binary serves the embedded web a
 
 ### Proxmox VE (LXC — 1 command)
 
-Spin up an unprivileged Debian 13 LXC container (**1 vCPU, 512 MB RAM, 4 GB disk**) running LanBeam as a hardened `systemd` service:
+Uses the official [`community-scripts/core`](https://github.com/community-scripts/core) interactive wizard (Default/Advanced settings, storage/bridge/network pickers, `amd64` + `arm64`, unprivileged Debian 13 LXC — **1 vCPU, 512 MB RAM, 4 GB disk**) running LanBeam as a hardened `systemd` service:
 
 ```sh
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/henriquemenezes/lanbeam/main/ct/lanbeam.sh)"
@@ -59,13 +59,13 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/henriquemenezes/lanbeam/
 
 Once created, open `https://<CT-IP>:8443` on any device on your network.
 
-**Update an existing container** (re-run the exact same command *inside* the CT — it downloads the latest GitHub Release, verifies SHA-256, and swaps the binary atomically):
+**Update an existing container** (re-run the exact same command *inside* the CT — it checks GitHub Releases via `check_for_gh_release` and deploys the newest pre-built binary in place):
 
 ```sh
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/henriquemenezes/lanbeam/main/ct/lanbeam.sh)"
 ```
 
-> Override defaults with environment variables on the host (`VMID`, `CT_HOSTNAME`, `CT_CORES`, `CT_MEMORY`, `CT_DISK`, `CT_STORAGE`, `CT_BRIDGE`, `CT_TEMPLATE`). Templates formatted for upstream [community-scripts.org](https://community-scripts.org/) live in [`contrib/community-scripts/`](contrib/community-scripts/).
+> Because `ct/lanbeam.sh` points `COMMUNITY_SCRIPTS_URL` at `henriquemenezes/lanbeam`, `community-scripts/core` displays a one-time confirmation prompt noting this repository is outside the `community-scripts` org before launching the standard wizard. Upstream PR templates for [community-scripts.org](https://community-scripts.org/) live in [`contrib/community-scripts/`](contrib/community-scripts/).
 
 ### Pre-built Binaries
 

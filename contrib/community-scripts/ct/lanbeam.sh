@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-source <(curl -fsSL https://raw.githubusercontent.com/community-scripts/ProxmoxVE/main/misc/build.func)
+# shellcheck disable=SC1090,SC2034,SC2154
+_cs_boot="${COMMUNITY_SCRIPTS_CORE_DIR:-$(dirname "${BASH_SOURCE[0]}")/../../core}/core/build.func"
+source "$_cs_boot" 2>/dev/null || source <(curl -fsSL "${COMMUNITY_SCRIPTS_CORE_URL:-https://raw.githubusercontent.com/community-scripts/core/main}/core/build.func")
 # Copyright (c) 2021-2026 community-scripts ORG
 # Author: Henrique Menezes (henriquemenezes)
 # License: MIT | https://github.com/community-scripts/ProxmoxVE/raw/main/LICENSE
 # Source: https://github.com/henriquemenezes/lanbeam
 
 APP="LanBeam"
-var_tags="${var_tags:-sharing;network}"
+var_tags="${var_tags:-sharing}"
 var_cpu="${var_cpu:-1}"
 var_ram="${var_ram:-512}"
 var_disk="${var_disk:-4}"
 var_os="${var_os:-debian}"
 var_version="${var_version:-13}"
+var_arm64="${var_arm64:-yes}"
 var_unprivileged="${var_unprivileged:-1}"
 
 header_info "$APP"
@@ -27,43 +30,20 @@ function update_script() {
     msg_error "No ${APP} Installation Found!"
     exit
   fi
-
-  RELEASE=$(curl -fsSL "https://api.github.com/repos/henriquemenezes/lanbeam/releases/latest" \
-    | grep '"tag_name"' | head -n1 | cut -d'"' -f4)
-  if [[ -z "${RELEASE}" ]]; then
-    msg_error "Failed to determine latest ${APP} release!"
-    exit 1
-  fi
-
-  if [[ "${RELEASE}" != "$(cat ~/.lanbeam 2>/dev/null)" ]] || [[ ! -f ~/.lanbeam ]]; then
-    msg_info "Downloading ${APP} ${RELEASE}"
-    ARCH=$(dpkg --print-architecture)
-    TMPDIR=$(mktemp -d)
-    trap 'rm -rf "${TMPDIR}"' EXIT
-    TARBALL="lanbeam-${RELEASE}-linux-${ARCH}.tar.gz"
-    curl -fsSL "https://github.com/henriquemenezes/lanbeam/releases/download/${RELEASE}/${TARBALL}" \
-      -o "${TMPDIR}/${TARBALL}"
-    if curl -fsSL "https://github.com/henriquemenezes/lanbeam/releases/download/${RELEASE}/checksums.txt" \
-      -o "${TMPDIR}/checksums.txt" 2>/dev/null; then
-      (cd "${TMPDIR}" && grep " ${TARBALL}\$" checksums.txt | sha256sum -c - >/dev/null)
-    fi
-    tar -C "${TMPDIR}" -xzf "${TMPDIR}/${TARBALL}"
-    chmod +x "${TMPDIR}/lanbeam-${ARCH}"
-    msg_ok "Downloaded ${APP} ${RELEASE}"
-
+  if check_for_gh_release "lanbeam" "henriquemenezes/lanbeam"; then
     msg_info "Stopping Service"
     systemctl stop lanbeam
     msg_ok "Stopped Service"
 
-    mv "${TMPDIR}/lanbeam-${ARCH}" /opt/lanbeam/lanbeam
-    echo "${RELEASE}" >~/.lanbeam
+    ARCH=$(dpkg --print-architecture)
+    fetch_and_deploy_gh_release "lanbeam" "henriquemenezes/lanbeam" "prebuild" "latest" "/opt/lanbeam" "lanbeam-*-linux-${ARCH}.tar.gz"
+    chmod +x "/opt/lanbeam/lanbeam-${ARCH}"
+    mv -f "/opt/lanbeam/lanbeam-${ARCH}" /opt/lanbeam/lanbeam
 
     msg_info "Starting Service"
     systemctl start lanbeam
     msg_ok "Started Service"
     msg_ok "Updated successfully!"
-  else
-    msg_ok "No update required. ${APP} is already at ${RELEASE}."
   fi
   exit
 }
