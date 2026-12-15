@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC1090,SC2154
+# shellcheck disable=SC1090,SC1091,SC2154
 
 # Copyright (c) 2021-2026 community-scripts ORG
 # Author: Henrique Menezes (henriquemenezes)
